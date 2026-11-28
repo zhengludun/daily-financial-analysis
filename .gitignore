@@ -1,0 +1,5 @@
+okx-studio/node_modules/
+okx-studio/dist/
+*.zip
+.tmp-tool-results/
+*.log
