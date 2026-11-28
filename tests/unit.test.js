@@ -1,0 +1,171 @@
+'use strict';
+/* 单元测试：不触网，覆盖纯逻辑与本地写稿引擎。
+   运行：node --test tests/unit.test.js */
+const { describe, it, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const { loadApp } = require('./lib/harness');
+
+describe('基础工具函数', () => {
+  let ctx;
+  beforeEach(() => { ctx = loadApp(); });
+
+  it('chars 去掉空白，中文标点计入', () => {
+    assert.equal(ctx.chars('a b，c'), 4);
+    assert.equal(ctx.chars('你好\n世界 。'), 5);
+  });
+
+  it('fp 按价格档位格式化', () => {
+    assert.equal(ctx.fp(59401.34), '59401');
+    assert.equal(ctx.fp(12.345), '12.35');
+    assert.equal(ctx.fp(12), '12');
+    assert.equal(ctx.fp(0.05), '0.05');
+    assert.equal(ctx.fp(0.0023), '0.0023');
+    assert.equal(ctx.fp(0), '0');
+  });
+
+  it('pct 带符号、两位小数', () => {
+    assert.equal(ctx.pct(1.5), '+1.50%');
+    assert.equal(ctx.pct(-2), '-2.00%');
+    assert.equal(ctx.pct(0), '+0.00%');
+  });
+
+  it('norm 去掉标点、空白与 emoji', () => {
+    assert.equal(ctx.norm(' 你好，世界！🔴'), '你好世界');
+  });
+
+  it('sim 相同标题为 1，完全不同为 0', () => {
+    assert.equal(ctx.sim('大饼回到整数关口', '大饼回到整数关口'), 1);
+    assert.equal(ctx.sim('abc', 'xyz'), 0);
+    assert.ok(ctx.sim('大饼回到整数关口', '大饼回到心理关口') > 0);
+  });
+
+  it('cleanText 去掉代码块标记与“标题：”行', () => {
+    const raw = '```html\n正文内容\n```\n标题：不该出现\n真实正文。';
+    const out = ctx.cleanText(raw);
+    assert.ok(!out.includes('```'));
+    assert.ok(!out.includes('标题：'));
+    assert.ok(out.includes('真实正文'));
+  });
+});
+
+describe('排稿 planBatch', () => {
+  it('每篇 3 个互不相同的币，且不出现 skip 币', () => {
+    const ctx = loadApp();
+    const items = ctx.planBatch(5);
+    assert.equal(items.length, 5);
+    for (const it of items) {
+      assert.equal(it.coins.length, 3);
+      assert.equal(new Set(it.coins).size, 3);
+      assert.ok(!it.coins.includes('OKB'));
+      assert.ok(!it.coins.includes('RE'));
+      assert.ok(it.title.length > 0);
+    }
+  });
+
+  it('同批三币组合不重复', () => {
+    const ctx = loadApp();
+    const items = ctx.planBatch(5);
+    const trios = items.map(x => x.coins.slice().sort().join(','));
+    assert.equal(new Set(trios).size, trios.length);
+  });
+
+  it('相邻篇重叠不超过 2 个币', () => {
+    const ctx = loadApp();
+    const items = ctx.planBatch(5);
+    for (let i = 1; i < items.length; i++) {
+      const overlap = items[i - 1].coins.filter(c => items[i].coins.includes(c)).length;
+      assert.ok(overlap <= 2, `第 ${i} 篇重叠 ${overlap} 个`);
+    }
+  });
+});
+
+describe('校验 checkArticle', () => {
+  it('本地拼装的文章全部规则通过', () => {
+    const ctx = loadApp();
+    const it = ctx.planBatch(1)[0];
+    const r = ctx.checkArticle(it);
+    assert.equal(r.chars >= 400 && r.chars <= 480, true);
+    assert.equal(r.dollar, 3);
+    assert.equal(r.ban.length, 0);
+    assert.equal(r.foot >= 3, true);
+    assert.equal(r.qOK, true);
+    assert.equal(r.all, true);
+  });
+
+  it('插入禁用词能被检出', () => {
+    const ctx = loadApp();
+    const it = ctx.planBatch(1)[0];
+    const bad = Object.assign({}, it, { body: it.body + ' 这个合约要小心。' });
+    const r = ctx.checkArticle(bad);
+    assert.ok(r.ban.includes('合约'));
+    assert.equal(r.banOK, false);
+    assert.equal(r.all, false);
+  });
+
+  it('$ 标签不是 3 个能被检出', () => {
+    const ctx = loadApp();
+    const it = ctx.planBatch(1)[0];
+    const body = it.body.replace(/\$[A-Za-z0-9]+/, 'XXX');
+    const r = ctx.checkArticle(Object.assign({}, it, { body }));
+    assert.equal(r.dollar, 2);
+    assert.equal(r.dollarOK, false);
+  });
+
+  it('字数越界能被检出', () => {
+    const ctx = loadApp();
+    const it = ctx.planBatch(1)[0];
+    const long = Object.assign({}, it, { body: it.body + '废话。'.repeat(40) });
+    const r = ctx.checkArticle(long);
+    assert.equal(r.charOK, false);
+    assert.ok(r.chars > 480);
+  });
+});
+
+describe('成稿库 corpusAdd', () => {
+  it('新文章入库，标题同时进标题库', () => {
+    const ctx = loadApp();
+    const before = ctx.__app.S.corpus.length;
+    const e = ctx.corpusAdd({ title: '一个全新的测试标题XYZ', body: '正文', coins: ['BTC', 'ETH', 'SOL'], cat: 'A' });
+    assert.ok(e);
+    assert.equal(ctx.__app.S.corpus.length, before + 1);
+    assert.ok(ctx.__app.S.titles.includes('一个全新的测试标题XYZ'));
+  });
+
+  it('高度相似的标题不重复入库', () => {
+    const ctx = loadApp();
+    ctx.corpusAdd({ title: '大饼回到整数关口ABC', body: 'v1', coins: ['BTC'], cat: 'B' }, true);
+    const before = ctx.__app.S.corpus.length;
+    const e = ctx.corpusAdd({ title: '大饼回到整数关口ABC', body: 'v2', coins: ['BTC'], cat: 'B' }, true);
+    assert.equal(ctx.__app.S.corpus.length, before);
+    assert.equal(e.body, 'v2'); // 命中已有条目并更新
+  });
+
+  it('空标题返回 null', () => {
+    const ctx = loadApp();
+    assert.equal(ctx.corpusAdd({ title: '  ', body: 'x' }), null);
+  });
+});
+
+describe('标题生成 makeTitle', () => {
+  it('生成的标题与历史库不撞（相似度低于阈值）', () => {
+    const ctx = loadApp();
+    for (let k = 0; k < 10; k++) {
+      const t = ctx.makeTitle('A', ['BTC', 'ETH', 'SOL'], ctx.__app.S.titles, '授权');
+      assert.ok(t.length > 0);
+      const mx = Math.max(...ctx.__app.S.titles.map(x => ctx.sim(x, t)));
+      assert.ok(mx < 0.25, `标题撞库: ${t} (${mx})`);
+    }
+  });
+});
+
+describe('加载与默认设置', () => {
+  it('首次加载拿到默认每日目标与计数结构', () => {
+    const ctx = loadApp();
+    const s = ctx.__app.S;
+    assert.equal(s.settings.perDay, 15);
+    assert.equal(s.settings.startN, 15);
+    assert.equal(s.sent.d, '');
+    assert.equal(s.sent.n, 0);
+    assert.equal(s.settings.noThink, true);
+  });
+});

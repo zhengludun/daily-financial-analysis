@@ -40,6 +40,7 @@ okx-studio/             Electron 桌面工程
   app/index.html        桌面版页面（由模板生成）
   assets/               图标、OCR 语言包、Windows OCR 脚本
 build.sh                一条命令构建并提交
+tests/                  自动测试，26 个用例零依赖
 ```
 
 ## 跑起来
@@ -60,6 +61,20 @@ npm start
 cd src && python3 build_wb4.py                    # 出网页版
 cd ../okx-studio && python3 scripts/build-app.py  # 同步桌面版
 ```
+
+## 自动测试
+
+`tests/` 下是一套零依赖的自动测试，用 Node 内置 test runner，不用装任何包：
+
+```bash
+bash tests/run.sh
+```
+
+- `unit.test.js`（18 个）：字数与价格格式、标题相似度、排稿轮换、硬规则校验、成稿库、默认设置
+- `api.test.js`（8 个）：本地 mock 接口，验证 thinking 字段回退、空返回重试、错误码熔断、超字数压缩循环
+- `lib/harness.js` 把模板脚本放进 vm 并注入最小浏览器环境；`lib/mockapi.js` 起本地假接口
+
+整套 26 个用例约 2 秒跑完，不触真实网络。改完代码跑一遍，能立刻知道有没有改坏。
 
 ## 数据在哪
 
