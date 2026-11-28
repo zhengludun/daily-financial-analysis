@@ -18,7 +18,7 @@
   },
   "build": {
     "appId": "com.okx.studio",
-    "productName": "OKX写稿工作台",
+    "productName": "每日金融分析",
     "directories": {
       "output": "dist",
       "buildResources": "assets"
@@ -45,7 +45,7 @@
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "shortcutName": "OKX写稿工作台"
+      "shortcutName": "每日金融分析"
     }
   }
 }
