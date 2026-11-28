@@ -1,4 +1,4 @@
-# OKX 写稿工作台
+# 每日金融分析 · OKX 写稿工作台
 
 - `OKX写稿工作台.html`：网页版单文件工作台（发布到 doubao-html）
 - `src/`：生成网页版的模板与构建脚本（`wb4_template.html` + `build_wb4.py`）
