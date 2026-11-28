@@ -2,9 +2,9 @@
 # -*- coding: utf-8 -*-
 import json, re, os, sys
 
-BASE = '/home/user/.doubao/agent_mode/workspace/.sessions/38445974802003970/agents/m_0cwRGaHTC4F'
+BASE = os.path.dirname(os.path.abspath(__file__))
 TPL = os.path.join(BASE, 'wb4_template.html')
-OUT = '/home/user/Doubao/chats/38445974802003970/OKX写稿工作台.html'
+OUT = os.path.join(os.path.dirname(BASE), 'OKX写稿工作台.html')
 
 titles = []
 with open(os.path.join(BASE, 'titles_used.txt'), encoding='utf-8') as f:
