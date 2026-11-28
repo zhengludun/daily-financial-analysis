@@ -2,7 +2,7 @@
 # 一键构建：拉行情 → 生成网页版 → 生成桌面版 → 提交 git
 set -e
 cd "$(dirname "$0")"
-python3 /tmp/fetch_q.py
+python3 src/fetch_q.py
 (cd src && python3 build_wb4.py)
 (cd okx-studio && python3 scripts/build-app.py)
 git add -A

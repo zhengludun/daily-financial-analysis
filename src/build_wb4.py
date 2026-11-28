@@ -4,7 +4,7 @@ import json, re, os, sys
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 TPL = os.path.join(BASE, 'wb4_template.html')
-OUT = os.path.join(os.path.dirname(BASE), 'OKX写稿工作台.html')
+OUT = os.path.join(os.path.dirname(BASE), '每日金融分析.html')
 
 titles = []
 with open(os.path.join(BASE, 'titles_used.txt'), encoding='utf-8') as f:

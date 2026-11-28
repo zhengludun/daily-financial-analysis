@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """把网页版工作台转换成 Electron 桌面版页面。
 
-输入：../OKX写稿工作台.html（由 build_wb4.py 生成）
+输入：../每日金融分析.html（由 build_wb4.py 生成）
 输出：app/index.html（localStorage 走桌面存储桥，浏览器环境自动降级）
 """
 import os
@@ -9,7 +9,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-SRC = os.path.join(os.path.dirname(ROOT), "OKX写稿工作台.html")
+SRC = os.path.join(os.path.dirname(ROOT), "每日金融分析.html")
 DST = os.path.join(ROOT, "app", "index.html")
 
 BRIDGE = """<script>
