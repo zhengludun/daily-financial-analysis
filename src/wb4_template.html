@@ -319,16 +319,32 @@ function recentCoins(n){
   ps.forEach(p=>{(p.c||[]).forEach(c=>arr.push(c))});
   return arr;
 }
+/* 类别权重：按最近 40 篇的平均流量算，流量高的类别多排几篇。
+   与均分做平滑，避免一个类别吃满整批。 */
 function weightCats(){
-  const last=S.posts.slice(-12);
-  const cnt={A:0,B:0,C:0},rate={A:0,B:0,C:0};
-  last.forEach(p=>{const c=p.cat||'B';cnt[c]++;rate[c]+=(p.v||0)/Math.max(1,p.h||1)});
-  const sc={A:rate.A/Math.max(1,cnt.A),B:rate.B/Math.max(1,cnt.B),C:rate.C/Math.max(1,cnt.C)};
-  const tot=sc.A+sc.B+sc.C||1;
-  return {A:sc.A/tot,B:sc.B/tot,C:sc.C/tot,raw:sc};
+  const last=S.posts.slice(-40);
+  const cnt={A:0,B:0,C:0}, sum={A:0,B:0,C:0};
+  last.forEach(p=>{const c=p.cat||'B';cnt[c]++;sum[c]+=(p.v||0)});
+  const avg={A:sum.A/Math.max(1,cnt.A),B:sum.B/Math.max(1,cnt.B),C:sum.C/Math.max(1,cnt.C)};
+  const tot=avg.A+avg.B+avg.C;
+  if(!tot) return {A:1/3,B:1/3,C:1/3,raw:avg,hasData:false};
+  const share={A:avg.A/tot,B:avg.B/tot,C:avg.C/tot};
+  const w={A:0.55*share.A+0.45/3,B:0.55*share.B+0.45/3,C:0.55*share.C+0.45/3};
+  const s=w.A+w.B+w.C||1;
+  return {A:w.A/s,B:w.B/s,C:w.C/s,raw:avg,hasData:true};
+}
+/* 每个币的历史平均流量，用来给选币加权 */
+function coinTraffic(){
+  const m={};
+  S.posts.forEach(p=>{(p.c||[]).forEach(c=>{ if(!m[c]) m[c]={sum:0,n:0}; m[c].sum+=(p.v||0); m[c].n++; });});
+  const avg={}, vals=[];
+  Object.keys(m).forEach(c=>{ const a=m[c].sum/m[c].n; avg[c]=a; vals.push(a); });
+  const mean=vals.length?vals.reduce((a,b)=>a+b,0)/vals.length:0;
+  return {avg:avg,mean:mean};
 }
 function planBatch(n){
   const cats=weightCats();
+  const tr=coinTraffic();
   const sorted=POOL.slice().sort((a,b)=>b.ch-a.ch);
   const tiers=[sorted.slice(0,10),sorted.slice(10,20),sorted.slice(20)];
   const recent=recentCoins(10);
@@ -339,7 +355,16 @@ function planBatch(n){
     if(i%7===6&&Math.random()<0.5) cat='A';
     let coins=null;
     for(let att=0;att<60;att++){
-      const pick=t=>{const arr=t.slice().sort(()=>Math.random()-0.5);return arr.find(c=>(bc[c.s]||0)<3)||arr[0]};
+      const pick=t=>{
+        const arr=t.filter(c=>(bc[c.s]||0)<3);
+        const cand=arr.length?arr:t;
+        /* 流量加权：历史平均流量高的币更容易被选中，上限 2.5 倍，避免垄断 */
+        const w=cand.map(c=>{ const a=tr.avg[c.s]; if(a===undefined||!tr.mean) return 1; return 1+Math.min(1.5,a/tr.mean); });
+        const tot=w.reduce((x,y)=>x+y,0);
+        let r=Math.random()*tot;
+        for(let i=0;i<cand.length;i++){ r-=w[i]; if(r<=0) return cand[i]; }
+        return cand[cand.length-1];
+      };
       const a=pick(tiers[0]),b=pick(tiers[1]),cc=pick(tiers[2]);
       if(!a||!b||!cc) continue;
       if(a.s===b.s||b.s===cc.s||a.s===cc.s) continue;
@@ -483,11 +508,13 @@ function pageWrite_bind(){
   if(go)go.onclick=()=>{
     const n=Math.max(1,Math.min(30,parseInt(document.getElementById('wN').value)||15));
     S.settings.startN=n; S.settings.mode=document.getElementById('wMode').value;
+    const w=weightCats();
+    const wtip='按流量权重 A'+Math.round(w.A*100)+'% / B'+Math.round(w.B*100)+'% / C'+Math.round(w.C*100)+'%';
     if(S.settings.mode==='local'){
       save(); toast('本地拼装中…');
-      const items=planBatch(n); S.batch={d:today(),items,gen:{done:n,total:n,finished:true}}; save(); render();
+      const items=planBatch(n); S.batch={d:today(),items,gen:{done:n,total:n,finished:true}}; save(); render(); toast(wtip);
     }else{
-      save(); generateBatch(n);
+      save(); generateBatch(n); toast(wtip);
     }
   };
   const nw=document.getElementById('wNew');
@@ -564,25 +591,40 @@ async function refreshQuotes(){
 }
 
 /* ===== 复盘 ===== */
+/* 台账展示顺序：日期倒序 → 当天截图导入优先 → 流量倒序 */
+function postOrder(){
+  return S.posts.slice().sort((a,b)=>{
+    const da=a.d||'',db=b.d||'';
+    if(db!==da) return db.localeCompare(da);
+    const ia=a.b==='截图导入'?1:0, ib=b.b==='截图导入'?1:0;
+    if(ib!==ia) return ib-ia;
+    return (b.v||0)-(a.v||0);
+  });
+}
 function pageReview(){
-  const ps=S.posts.slice().sort((a,b)=>(b.d||'').localeCompare(a.d||'')||(b.h||0)-(a.h||0));
+  const ps=postOrder();
   const tot=ps.length, avg=tot?Math.round(ps.reduce((a,p)=>a+(p.v||0),0)/tot):0;
   const sortedV=ps.map(p=>p.v||0).sort((a,b)=>a-b);
   const med=tot?sortedV[Math.floor(tot/2)]:0;
   const mx=tot?Math.max(...sortedV):0, mn=tot?Math.min(...sortedV):0;
-  const rc=c=>{const arr=ps.filter(p=>(p.cat||'B')===c);return arr.length?Math.round(arr.reduce((a,p)=>a+(p.v||0)/Math.max(1,p.h||1),0)/arr.length):0};
-  const top=ps.slice().sort((a,b)=>(b.v||0)/Math.max(1,b.h||1)-(a.v||0)/Math.max(1,a.h||1)).slice(0,10);
-  const maxr=top.length?(top[0].v||0)/Math.max(1,top[0].h||1):1;
-  const rows=ps.slice(0,40).map(p=>'<div class="it"><div style="flex:1;min-width:0"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(p.t)+'</div><div class="xs mut">'+(p.d||'')+' · '+p.h+'h · 每小时 '+Math.round((p.v||0)/Math.max(1,p.h||1))+'</div></div><div style="text-align:right"><div class="v" style="font-weight:700">'+(p.v||0)+'</div><span class="pill pill'+(p.cat||'B')+'">'+(p.cat||'B')+'</span></div><button class="mini" data-del="'+ps.indexOf(p)+'" style="padding:4px 8px">删</button></div>').join('');
+  const impN=ps.filter(p=>p.b==='截图导入').length;
+  const avgV=c=>{const arr=ps.filter(p=>(p.cat||'B')===c);return arr.length?Math.round(arr.reduce((a,p)=>a+(p.v||0),0)/arr.length):0};
+  const w=weightCats();
+  const pc=x=>Math.round(x*100)+'%';
+  /* 速率榜只算有发布小时的条目，截图导入的没有小时数 */
+  const top=ps.filter(p=>(p.h||0)>0).sort((a,b)=>(b.v||0)/b.h-(a.v||0)/a.h).slice(0,10);
+  const maxr=top.length?(top[0].v||0)/top[0].h:1;
+  const rows=ps.slice(0,40).map(p=>'<div class="it"><div style="flex:1;min-width:0"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(p.t)+'</div><div class="xs mut">'+(p.d||'')+' · '+((p.h||0)>0?(p.h+'h · 每小时 '+Math.round((p.v||0)/p.h)):'截图导入')+'</div></div><div style="text-align:right"><div class="v" style="font-weight:700">'+(p.v||0)+'</div><span class="pill pill'+(p.cat||'B')+'">'+(p.cat||'B')+'</span></div><button class="mini" data-del="'+ps.indexOf(p)+'" style="padding:4px 8px">删</button></div>').join('');
   return `<div class="card">
     <div class="h"><div class="t"><span class="dot"></span>台账 · ${tot} 篇</div><label class="mini" for="rvFile">上传截图</label></div>
     <input type="file" id="rvFile" accept="image/*" hidden>
     <div class="grid3"><div class="kv"><div class="k">均值</div><div class="v">${avg}</div></div><div class="kv"><div class="k">中位</div><div class="v">${med}</div></div><div class="kv"><div class="k">最高</div><div class="v">${mx}</div></div></div>
-    <div class="tl" style="margin-top:8px"><span>A 类每小时</span><span class="v ok">${rc('A')}</span></div>
-    <div class="tl"><span>B 类每小时</span><span class="v warn">${rc('B')}</span></div>
-    <div class="tl"><span>C 类每小时</span><span class="v mut">${rc('C')}</span></div>
+    <div class="tl" style="margin-top:8px"><span>A 类平均流量</span><span class="v ok">${avgV('A')}</span></div>
+    <div class="tl"><span>B 类平均流量</span><span class="v warn">${avgV('B')}</span></div>
+    <div class="tl"><span>C 类平均流量</span><span class="v mut">${avgV('C')}</span></div>
     <div class="tl"><span>最低</span><span class="v mut">${mn}</span></div>
-    <div class="note" style="margin-top:8px">导入长截图 → 对齐行 → 识别 → 校正 → 写入，只做增量合并，同标题更新流量。</div>
+    <div class="note" style="margin-top:8px">开一批按流量权重排：A ${pc(w.A)} · B ${pc(w.B)} · C ${pc(w.C)}；单币权重按它历史平均流量算。</div>
+    <div class="tip">上传长截图 → 自动识别 → 边认边写进台账，不用再点按钮。改了标题或流量，点「写入台账」覆盖这一批。</div>
   </div>
   <div class="card">
     <div class="h"><div class="t"><span class="dot"></span>速率榜 Top10</div></div>
@@ -627,7 +669,7 @@ function pageReview_bind(){
     if(confirm('清空台账，恢复 23 篇种子？')){S.posts=JSON.parse(JSON.stringify(D.posts));save();render()}
   };
   $$('[data-del]',v).forEach(b=>b.onclick=()=>{
-    const ps=S.posts.slice().sort((a,b2)=>(b2.d||'').localeCompare(a.d||'')||(b2.h||0)-(a.h||0));
+    const ps=postOrder();
     const p=ps[parseInt(b.dataset.del)]; if(!p)return;
     if(confirm('删掉：'+p.t)){S.posts=S.posts.filter(x=>x!==p);save();render()}
   });
@@ -665,6 +707,21 @@ function SELFTEST_run(){
     ok('识别过滤正文段', parseItems(JSON.stringify({items:[
       {title:'这里有个细节手续费按字节算塞得越满越贵跟转账金额无关深度集中在小品种',views:1},
       {title:'币价走弱，收益率反而怎么变',views:23400}]})).length===1);
+    ok('标题认币种', coinsFromTitle('你以为在买 ZEC，其实在买结构').join()==='ZEC');
+    ok('流量权重平滑', (function(){ const w=weightCats(); return Math.abs(w.A+w.B+w.C-1)<0.01 && w.A>=0.15 && w.A<=0.55 && w.B>=0.15 && w.C>=0.15; })());
+    ok('入库幂等', (function(){
+      const before=S.posts.length;
+      applyImp([{title:'自检临时标题ZZ',views:100}]);
+      const mid=S.posts.length;
+      applyImp([{title:'自检临时标题ZZ',views:200}]);
+      const after=S.posts.length;
+      return mid===before+1 && after===mid;
+    })());
+    ok('0 流量也进台账', (function(){
+      const before=S.posts.length;
+      applyImp([{title:'自检零流量标题YY',views:0}]);
+      return S.posts.length===before+1 && S.posts.some(p=>p.t==='自检零流量标题YY'&&p.v===0);
+    })());
 
     const items=planBatch(3);
     ok('排稿篇数', items.length===3, items.length);
@@ -1060,9 +1117,15 @@ async function runOCR(ov){
     }
     if(!rows.length) throw new Error('没读到标题'+(errs.length?'（'+errs.join('；')+'）':'')+'，换张清楚点的截图再试');
     IMP.res=rows;
-    if(res) res.textContent='识别到 '+rows.length+' 行，用时 '+Math.round((Date.now()-t0)/1000)+' 秒';
+    /* 识别完立刻并入台账（同标题只更新流量），台账明细当场就能看到 */
+    const ir=applyImp(rows);
+    IMP.ids=(IMP.ids||[]).concat(ir.ids);
+    IMP.status=ir.status;
+    save();
+    IMP.msg='识别到 '+rows.length+' 行，已写入台账：新增 '+ir.add+' 条、更新 '+ir.up+' 条、回填 '+ir.bind+' 条，用时 '+Math.round((Date.now()-t0)/1000)+' 秒';
     renderImpTable(ov);
-    logev('ocr完成',{rows:rows.length,ms:Date.now()-t0,by:S.settings.key?'model':'local'});
+    render();
+    logev('ocr完成',{rows:rows.length,ms:Date.now()-t0,by:S.settings.key?'model':'local',add:ir.add,up:ir.up});
   }catch(e){
     if(res) res.textContent='识别失败：'+((e&&e.message)||String(e));
     logev('ocr失败',{msg:String((e&&e.message)||e).slice(0,140)});
@@ -1111,48 +1174,83 @@ function impLabel(t){
   if(m.pt) return ['台账已有','mut'];
   return ['新增','warn'];
 }
+/* 写入后的每行状态，替代写入前的猜测标签 */
+function impFlag(i){
+  const st=(IMP.status||[])[i];
+  if(st==='add') return ['已入库','ok'];
+  if(st==='up') return ['已更新','warn'];
+  if(st==='bind') return ['已回填','ok'];
+  if(st==='dup') return ['重复跳过','mut'];
+  return impLabel(IMP.res[i].title);
+}
+/* 截图行写入台账：同标题只更新不重复；replaceIds 用于改完标题后覆盖上一版自动导入 */
+function applyImp(rows, replaceIds){
+  if(replaceIds&&replaceIds.length) S.posts=S.posts.filter(p=>!replaceIds.includes(p.id));
+  let add=0,up=0,bind=0;
+  const ids=[], seen=new Set(), status=[];
+  rows.forEach(r=>{
+    const t=String(r.title||'').trim();
+    if(!t){ status.push('skip'); return; }
+    const k=norm(t); if(seen.has(k)){ status.push('dup'); return; } seen.add(k);
+    const vw=Number(r.views)||0;
+    /* 台账里已有同标题 → 只更新流量，取较大值，不重复新增 */
+    const exist=S.posts.find(x=>sim(x.t,t)>=0.85);
+    if(exist){
+      if(vw>(exist.v||0)) exist.v=vw;
+      exist.d=today(); up++; status.push('up'); return;
+    }
+    const m=impMatch(t);
+    let post=m.pt, cid=null;
+    if(m.cf){ cid=m.cf.id; m.cf.v=vw; if(!post) post=postByCorpus(cid); bind++; }
+    if(!post&&m.bt){ cid=corpusAdd(m.bt,true).id; bind++; }
+    if(m.bt){ m.bt.used=true; m.bt.v=vw; }
+    if(post){ post.v=vw; post.d=today(); if(cid) post.cid=cid; up++; status.push('bind'); }
+    else{
+      const cc0=(m.cf&&m.cf.c)||(m.bt&&m.bt.coins)||[];
+      const cc=cc0&&cc0.length?cc0:coinsFromTitle(t);
+      const rec={id:'p'+Date.now().toString(36)+Math.floor(Math.random()*1e5).toString(36),
+        t:t,v:vw,h:0,cat:(m.cf&&m.cf.cat)||(m.bt&&m.bt.cat)||guessCat(t),c:cc,d:today(),b:'截图导入',cid:cid||null};
+      S.posts.push(rec); ids.push(rec.id); add++; status.push('add');
+    }
+  });
+  return {add:add,up:up,bind:bind,ids:ids,status:status};
+}
 function renderImpTable(ov){
   const res=ov.querySelector('#ovRes');
   if(!IMP.res.length){res.textContent='一行都没识别出来，调一下起始和行数再来。';return}
-  res.innerHTML='<div class="xs mut" style="margin-bottom:6px">标题对上成稿库/本批的，流量直接回填到那篇；对不上的才新建台账</div>'
+  res.innerHTML='<div class="note" style="margin-bottom:8px">'+(IMP.msg||'已自动写入台账；改了标题或流量后点下面按钮覆盖这一批')+'</div>'
    +IMP.res.map((r,i)=>{
-      const L=impLabel(r.title);
+      const L=impFlag(i);
       return '<div style="display:flex;gap:6px;margin-bottom:6px;align-items:center"><input data-i="'+i+'" data-k="title" value="'+esc(r.title)+'"><input data-i="'+i+'" data-k="views" type="number" value="'+r.views+'" style="flex:0 0 78px"><span class="flag '+L[1]+'" style="flex:0 0 86px;text-align:center">'+L[0]+'</span></div>';
     }).join('')
    +'<button class="btn" id="ovSave">写入台账</button>';
   res.querySelectorAll('input').forEach(inp=>inp.onchange=()=>{
     IMP.res[+inp.dataset.i][inp.dataset.k]=inp.dataset.k==='views'?(parseInt(inp.value)||0):inp.value;
-    res.querySelectorAll('.flag')[+inp.dataset.i].outerHTML='<span class="flag" style="flex:0 0 86px;text-align:center"></span>';
-    const L=impLabel(IMP.res[+inp.dataset.i].title);
+    IMP.status=null;   /* 改过内容，状态标签退回按标题判断 */
+    const L=impFlag(+inp.dataset.i);
     const el=res.querySelectorAll('.flag')[+inp.dataset.i];
     el.textContent=L[0]; el.className='flag '+L[1];
   });
   res.querySelector('#ovSave').onclick=()=>{
-    let add=0,up=0,bind=0;
-    const seen=new Set();
-    IMP.res.forEach(r=>{
-      if(!r.title||!(r.views>0))return;
-      const k=norm(r.title); if(seen.has(k))return; seen.add(k);
-      const m=impMatch(r.title);
-      let post=m.pt, cid=null;
-      if(m.cf){ cid=m.cf.id; m.cf.v=r.views; if(!post) post=postByCorpus(cid); bind++; }
-      if(!post&&m.bt){ cid=corpusAdd(m.bt,true).id; bind++; }
-      if(m.bt){ m.bt.used=true; m.bt.v=r.views; }
-      if(post){ post.v=r.views; post.d=today(); if(cid) post.cid=cid; up++; }
-      else{
-        const cc=(m.cf&&m.cf.c)||(m.bt&&m.bt.coins)||[];
-        S.posts.push({t:r.title,v:r.views,h:0,cat:(m.cf&&m.cf.cat)||(m.bt&&m.bt.cat)||guessCat(r.title),c:cc,d:today(),b:'截图导入',cid:cid||null});
-        add++;
-      }
-    });
+    const r=applyImp(IMP.res,IMP.ids);
+    IMP.ids=(IMP.ids||[]).concat(r.ids);
     save(); document.getElementById('ov').remove(); IMP=null; render();
-    toast('回填 '+bind+' 条，更新台账 '+up+' 条，新增 '+add+' 条');
+    toast('回填 '+r.bind+' 条，更新台账 '+r.up+' 条，新增 '+r.add+' 条');
   };
 }
 function guessCat(t){
   if(/授权|清算|提款|滑点|止损|权限|密钥|签名|桥|被盗|安全|风险|骗|假/.test(t)) return 'A';
   if(/供应|解锁|费用|成本|回购|净值|收益|流通|通胀|排队/.test(t)) return 'B';
   return 'B';
+}
+/* 从标题里认出币种，让流量能按币种加权（标题一般写着 BTC / ZEC 这类大写代号） */
+function coinsFromTitle(t){
+  const up=String(t||'').toUpperCase();
+  const hit=[];
+  D.coins.forEach(function(c){
+    if(new RegExp('(^|[^A-Z0-9])'+c.s+'([^A-Z0-9]|$)').test(up)) hit.push(c.s);
+  });
+  return hit.slice(0,3);
 }
 
 /* ===== 接口层 ===== */

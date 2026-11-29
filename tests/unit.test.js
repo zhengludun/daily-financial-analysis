@@ -203,6 +203,59 @@ describe('截图识别解析', () => {
   });
 });
 
+describe('截图导入与流量权重', () => {
+  let ctx;
+  beforeEach(() => { ctx = loadApp(); });
+
+  it('导入即写入台账，0 流量也进', () => {
+    const S = ctx.__app.S;
+    const before = S.posts.length;
+    const r = ctx.applyImp([
+      { title: '滑点设错，你还没成交就先少一笔', views: 0 },
+      { title: '你以为在买 ZEC，其实在买结构', views: 38300 },
+    ]);
+    assert.equal(S.posts.length, before + 2);
+    assert.equal(r.add, 2);
+    assert.equal(S.posts.find(p => p.t.includes('滑点')).v, 0);
+    const zec = S.posts.find(p => p.t.includes('你以为在买'));
+    assert.equal(zec.c.length, 1);
+    assert.equal(zec.c[0], 'ZEC');
+  });
+
+  it('同一批再导入不重复，只更新流量', () => {
+    const S = ctx.__app.S;
+    const rows = [{ title: '你以为在买 ZEC，其实在买结构', views: 100 }, { title: '滑点设错，你还没成交就先少一笔', views: 200 }];
+    ctx.applyImp(rows);
+    const mid = S.posts.length;
+    const r2 = ctx.applyImp([{ title: '你以为在买 ZEC，其实在买结构', views: 500 }]);
+    assert.equal(S.posts.length, mid);
+    assert.equal(r2.add, 0);
+    assert.equal(S.posts.find(p => p.t.includes('你以为在买')).v, 500);
+  });
+
+  it('类别权重随流量走，且被平滑收住', () => {
+    const S = ctx.__app.S;
+    S.posts.forEach(p => { p.cat = 'A'; p.v = 100000; });
+    const w = ctx.weightCats();
+    assert.ok(w.A > 0.5, 'A 类应占多数，实际 ' + w.A);
+    assert.ok(w.B >= 0.14 && w.C >= 0.14, '低流量类别不能被压没');
+    assert.ok(Math.abs(w.A + w.B + w.C - 1) < 0.02);
+  });
+
+  it('高流量币在排稿里出现更多', () => {
+    const S = ctx.__app.S;
+    for (let i = 0; i < 5; i++) S.posts.push({ t: 'ZEC测试' + i, v: 180000, h: 10, cat: 'B', c: ['ZEC'], d: '2026-11-20', b: '截图导入' });
+    const count = (c, app) => {
+      let n = 0;
+      for (let k = 0; k < 30; k++) app.planBatch(5).forEach(it => { if (it.coins.includes(c)) n++; });
+      return n;
+    };
+    const hot = count('ZEC', ctx);
+    const cold = count('ZEC', loadApp());
+    assert.ok(hot >= cold + 5, `高流量币应明显更多：热 ${hot} vs 冷 ${cold}`);
+  });
+});
+
 describe('页面内置自检 SELFTEST_run', () => {
   it('23 项全部通过，且不改动用户数据', () => {
     const ctx = loadApp();
