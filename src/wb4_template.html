@@ -660,6 +660,11 @@ function SELFTEST_run(){
     eq('错误码 402', errCode(402,''), 'quota');
     eq('错误码 401', errCode(401,''), 'auth');
     eq('错误码 429', errCode(429,''), 'rate');
+    eq('流量带万换算', numOf('3.83万',''), 38300);
+    eq('流量纯数字', numOf('1,183',''), 1183);
+    ok('识别过滤正文段', parseItems(JSON.stringify({items:[
+      {title:'这里有个细节手续费按字节算塞得越满越贵跟转账金额无关深度集中在小品种',views:1},
+      {title:'币价走弱，收益率反而怎么变',views:23400}]})).length===1);
 
     const items=planBatch(3);
     ok('排稿篇数', items.length===3, items.length);
@@ -870,8 +875,10 @@ async function ocrOne(cv){
   return (r.data&&r.data.text)||'';
 }
 function numOf(a,b){
-  let v=parseFloat(String(a).replace(/,/g,''));
-  const u=String(b||'').toLowerCase();
+  const s=String(a==null?'':a).replace(/,/g,'').trim();
+  let v=parseFloat(s); if(!isFinite(v)) v=0;
+  let u=String(b||'').toLowerCase();
+  if(!u){ const m=s.match(/(万|w|k)/i); u=m?m[1].toLowerCase():''; }
   if(u==='万'||u==='w') v*=10000; else if(u==='k') v*=1000;
   return Math.round(v)||0;
 }
@@ -915,76 +922,126 @@ async function oneShot(cv){
   return (r.data&&r.data.text)||'';
 }
 function parseItems(t){
-  let txt=String(t||'').replace(/```json|```/g,'').trim();
+  const txt=String(t||'').replace(/```json|```/gi,'').trim();
   let arr=null;
   try{ const j=JSON.parse(txt); arr=j&&j.items?j.items:(Array.isArray(j)?j:null); }catch(e){}
   if(!arr){ const m=txt.match(/\[[\s\S]*\]/); if(m){ try{ arr=JSON.parse(m[0]); }catch(e){} } }
-  if(!Array.isArray(arr)) return [];
-  return arr.filter(x=>x&&x.title).map(x=>({title:String(x.title).replace(/新增|已存在|写入台账/g,'').trim(),views:numOf(x.views,'')}))
-    .filter(x=>/[\u4e00-\u9fa5]{4}/.test(x.title));
-}
-/* 模型直接读图：比本地 OCR 快一个数量级，标题也更完整 */
-async function visionChat(b64, hint){
-  const payload={
-    model:S.settings.model,
-    thinking:{type:'disabled'},
-    temperature:0,
-    max_tokens:2000,
-    messages:[
-      {role:'system',content:'你是截图信息提取器，只输出 JSON，不解释。'},
-      {role:'user',content:[
-        {type:'text',text:'这是币圈作品列表截图。逐行提取「标题」和「流量数字」，输出 {"items":[{"title":"完整标题","views":数字}]}。标题要完整不要截断；只取作品标题，不要界面文字（新增/已存在/写入台账/标题对上等）；流量带万/千换算成整数。只输出 JSON。'+(hint||'')},
-        {type:'image_url',image_url:{url:'data:image/jpeg;base64,'+b64}}
-      ]}
-    ]
-  };
-  const r=await fetch(apiBase()+'/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+S.settings.key},body:JSON.stringify(payload)});
-  if(!r.ok){
-    let m='HTTP '+r.status; try{ const j=await r.json(); m=(j.error&&(j.error.message||j.error.code))||m; }catch(e){}
-    throw Object.assign(new Error('读图失败：'+m),{code:errCode(r.status,m)});
+  if(!arr){
+    /* JSON 被截断或被解释文字包住时，逐条捞对象兜底 */
+    const objs=txt.match(/\{[^{}]*"title"[^{}]*\}/g)||[];
+    arr=objs.map(s=>{ try{ return JSON.parse(s); }catch(e){ return null; } }).filter(Boolean);
   }
-  const j=await r.json();
-  const c=j.choices&&j.choices[0]&&j.choices[0].message&&j.choices[0].message.content;
-  return parseItems(c);
+  if(!Array.isArray(arr)) return [];
+  const BODYISH=/说白了|问题是|关键在于|这里有个细节|再往深一层|别忽略一点|换个说法|现报|近 ?24 ?小时|自动平|滑点大/;
+  return arr.filter(x=>x&&x.title)
+    .map(x=>({title:String(x.title).replace(/新增|已存在|写入台账/g,'').replace(/[|·．]/g,' ').replace(/\s+/g,' ').trim(),views:numOf(x.views,'')}))
+    .filter(x=>x.title.length>=6 && x.title.length<=42 && !/^\d+$/.test(x.title) && /[A-Za-z\u4e00-\u9fa5]/.test(x.title))
+    .filter(x=>!BODYISH.test(x.title))
+    .filter(x=>!/每日资讯|每日快讯|作品集?$|主页$|快讯$/.test(x.title))
+    .filter(x=>!/^(新增|已存在|成稿库|本批稿|写入台账|标题对上|开始识别|关闭|识别)/.test(x.title));
+}
+/* 模型直接读图：比本地 OCR 快一个数量级，标题也更完整
+   失败自动降质重试：质量 0.85→0.72→0.6，宽度 1200→1100→1000，避免偶发 422/截断 */
+function shrinkCv(cv,maxW){
+  if(cv.width<=maxW) return cv;
+  const r=maxW/cv.width;
+  const c2=document.createElement('canvas'); c2.width=maxW; c2.height=Math.round(cv.height*r);
+  const g=c2.getContext('2d'); g.imageSmoothingQuality='high';
+  g.drawImage(cv,0,0,c2.width,c2.height);
+  return c2;
+}
+async function visionChat(cv, hint){
+  const plans=[[0.85,1200],[0.72,1100],[0.6,1000]];
+  let lastErr=null;
+  for(let k=0;k<plans.length;k++){
+    const q=plans[k][0], w=plans[k][1];
+    let b64='';
+    try{ b64=shrinkCv(cv,w).toDataURL('image/jpeg',q).split(',')[1]; }
+    catch(e){ throw new Error('图片编码失败：'+((e&&e.message)||e)); }
+    const payload={
+      model:S.settings.model,
+      thinking:{type:'disabled'},
+      temperature:0,
+      max_tokens:2400,
+      messages:[
+        {role:'system',content:'你是截图信息提取器，只输出 JSON，不解释。'},
+        {role:'user',content:[
+          {type:'text',text:'这是币圈作品列表截图。逐行提取「标题」和「流量数字」，输出 {"items":[{"title":"完整标题","views":数字}]}。标题要完整不要截断；只取作品标题，不要界面文字（新增/已存在/写入台账/标题对上等）；流量带万/千要换算成整数，例如 3.83万=38300。只输出 JSON。'+(hint||'')},
+          {type:'image_url',image_url:{url:'data:image/jpeg;base64,'+b64}}
+        ]}
+      ]
+    };
+    try{
+      const r=await fetch(apiBase()+'/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+S.settings.key},body:JSON.stringify(payload)});
+      if(!r.ok){
+        let m='HTTP '+r.status; try{ const j=await r.json(); m=(j.error&&(j.error.message||j.error.code))||m; }catch(e){}
+        const code=errCode(r.status,m);
+        const err=Object.assign(new Error('读图失败：'+m),{code:code});
+        if(code==='auth'||code==='quota') throw err;
+        lastErr=err; logev('读图重试',{seg:k,http:r.status,msg:String(m).slice(0,80)});
+      }else{
+        const j=await r.json();
+        const ch=j.choices&&j.choices[0];
+        const c=(ch&&ch.message&&ch.message.content)||'';
+        const items=parseItems(c);
+        if(items.length) return items;
+        if(/items/.test(c||'')){
+          /* 模型正确返回了 JSON，只是这张图里没有标题，不必重试 */
+          logev('读图空',{seg:k,chars:(c||'').length});
+          return [];
+        }
+        lastErr=new Error('模型没按 JSON 返回（finish='+((ch&&ch.finish_reason)||'-')+'）');
+        logev('读图重试',{seg:k,why:'非JSON',chars:(c||'').length,fr:(ch&&ch.finish_reason)||'-'});
+      }
+    }catch(e){
+      if(e&&(e.code==='auth'||e.code==='quota')) throw e;
+      lastErr=e; logev('读图重试',{seg:k,msg:String((e&&e.message)||e).slice(0,90)});
+    }
+    await new Promise(s=>setTimeout(s,400*(k+1)));
+  }
+  throw lastErr||new Error('读图失败');
 }
 async function ocrByModel(){
   const iw=IMP.img.width, ih=IMP.img.height;
-  const scale=Math.min(1,1000/iw);
+  const scale=Math.min(1,1200/iw);
   const W=Math.round(iw*scale), H=Math.round(ih*scale);
-  const segH=2600;
-  const segs=Math.max(1,Math.ceil(H/segH));
+  const segH=2000, OV=100;              /* 段间留 100px 重叠，避免标题被切在边界 */
+  const step=segH-OV;
+  const segs=Math.max(1,Math.ceil((H-OV)/step));
   let items=[];
   for(let i=0;i<segs;i++){
-    const y=i*segH, hh=Math.min(segH,H-y);
+    const y=Math.max(0,i*step);
+    const hh=Math.min(segH,H-y);
+    if(hh<=0) break;
     const cv=document.createElement('canvas'); cv.width=W; cv.height=hh;
     const g=cv.getContext('2d');
     g.drawImage(IMP.img,0,Math.round(y/scale),iw,Math.round(hh/scale),0,0,W,hh);
-    const b64=cv.toDataURL('image/jpeg',0.85).split(',')[1];
-    const part=await visionChat(b64, segs>1?('这是长截图的第 '+(i+1)+' / '+segs+' 段。'):'');
+    const part=await visionChat(cv, segs>1?('这是长截图的第 '+(i+1)+' / '+segs+' 段。'):'');
     items=items.concat(part);
     if(items.length>60) break;
   }
   const seen=new Set();
-  return items.filter(x=>{ const k=x.title; if(seen.has(k))return false; seen.add(k); return true; }).slice(0,40);
+  return items.filter(x=>{ const k=norm(x.title); if(seen.has(k))return false; seen.add(k); return true; }).slice(0,40);
 }
 async function runOCR(ov){
   const res=ov.querySelector('#ovRes');
   const btn=ov.querySelector('#ovRun');
   if(btn){ btn.disabled=true; btn.textContent='识别中…'; }
   const t0=Date.now();
+  const errs=[];
   try{
     let rows=[];
     if(S.settings.key){
       if(res) res.textContent='模型读图中…';
       try{ rows=await ocrByModel(); logev('读图',{rows:rows.length,ms:Date.now()-t0}); }
-      catch(e){ logev('读图失败',{msg:String((e&&e.message)||e).slice(0,120)}); }
+      catch(e){ errs.push('模型：'+((e&&e.message)||String(e))); logev('读图失败',{msg:String((e&&e.message)||e).slice(0,120)}); }
     }
     if(!rows.length){
       if(res) res.textContent='本地识别中…（首次要下载识别包）';
       const iw=IMP.img.width, ih=IMP.img.height;
-      const scale=Math.min(1,1000/iw);
+      const scale=Math.min(1,1100/iw);
       const w=Math.round(iw*scale), h=Math.round(ih*scale);
-      const CH=900, OV=30;
+      const CH=1300, OV=40;
       const parts=Math.max(1,Math.ceil(h/CH));
       let text='';
       for(let i=0;i<parts;i++){
@@ -996,11 +1053,12 @@ async function runOCR(ov){
         g.filter='grayscale(1) contrast(1.7)';
         g.drawImage(IMP.img,0,Math.round(y/scale),iw,Math.round(hh/scale),0,0,w,hh);
         if(res) res.textContent='本地识别 '+Math.min(i+1,parts)+' / '+parts+' 段…';
-        text+=await oneShot(cv)+'\n';
+        try{ text+=await oneShot(cv)+'\n'; }
+        catch(e){ errs.push('本地：'+((e&&e.message)||String(e))); break; }
       }
       rows=parseAllText(text);
     }
-    if(!rows.length) throw new Error('没读到标题，换张清楚点的截图再试');
+    if(!rows.length) throw new Error('没读到标题'+(errs.length?'（'+errs.join('；')+'）':'')+'，换张清楚点的截图再试');
     IMP.res=rows;
     if(res) res.textContent='识别到 '+rows.length+' 行，用时 '+Math.round((Date.now()-t0)/1000)+' 秒';
     renderImpTable(ov);

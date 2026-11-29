@@ -158,6 +158,51 @@ describe('标题生成 makeTitle', () => {
   });
 });
 
+describe('截图识别解析', () => {
+  let ctx;
+  beforeEach(() => { ctx = loadApp(); });
+
+  it('流量带万/千要换算成整数', () => {
+    assert.equal(ctx.numOf('3.83万', ''), 38300);
+    assert.equal(ctx.numOf('3.83万', '万'), 38300);
+    assert.equal(ctx.numOf('1,183', ''), 1183);
+    assert.equal(ctx.numOf('9.6k', ''), 9600);
+    assert.equal(ctx.numOf(7664, ''), 7664);
+    assert.equal(ctx.numOf('0', ''), 0);
+  });
+
+  it('parseItems 正常 JSON 原样解析，保留中文标点', () => {
+    const raw = '{"items":[{"title":"你以为在买 ZEC，其实在买结构","views":"3.83万"},{"title":"滑点设错，你还没成交就先少一笔","views":1207}]}';
+    const items = ctx.parseItems(raw);
+    assert.equal(items.length, 2);
+    assert.equal(items[0].title, '你以为在买 ZEC，其实在买结构');
+    assert.equal(items[0].views, 38300);
+  });
+
+  it('parseItems 过滤正文段、界面词与账号名', () => {
+    const raw = JSON.stringify({
+      items: [
+        { title: '这里有个细节手续费按字节算塞得越满越贵跟转账金额无关深度集中在小品种滑点大收入跟交易量绑行情冷下来手续费就少', views: 19200 },
+        { title: 'luke每日资讯', views: 7664 },
+        { title: '写入台账', views: 0 },
+        { title: '币价走弱，收益率反而怎么变', views: 23400 },
+      ],
+    });
+    const items = ctx.parseItems(raw);
+    assert.equal(items.length, 1);
+    assert.equal(items[0].title, '币价走弱，收益率反而怎么变');
+  });
+
+  it('parseItems 兼容代码块包裹与截断 JSON', () => {
+    const fenced = '```json\n{"items":[{"title":"跨链卡在半路，谁来负责","views":82700}]}\n```';
+    assert.equal(ctx.parseItems(fenced).length, 1);
+    const broken = '{"items":[{"title":"交易所里的余额，算不算你的币","views":30400},{"title":"被截断的标';
+    const got = ctx.parseItems(broken);
+    assert.equal(got.length, 1);
+    assert.equal(got[0].title, '交易所里的余额，算不算你的币');
+  });
+});
+
 describe('页面内置自检 SELFTEST_run', () => {
   it('23 项全部通过，且不改动用户数据', () => {
     const ctx = loadApp();
