@@ -33,5 +33,8 @@ contextBridge.exposeInMainWorld('okxBridge', {
   },
   exportData() {
     return ipcRenderer.invoke('app:export');
+  },
+  saveText(name, text) {
+    return ipcRenderer.invoke('app:saveText', name, text);
   }
 });

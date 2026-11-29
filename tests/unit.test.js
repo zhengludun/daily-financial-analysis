@@ -242,6 +242,30 @@ describe('截图导入与流量权重', () => {
     assert.ok(Math.abs(w.A + w.B + w.C - 1) < 0.02);
   });
 
+  it('导出 CSV：一篇一行，没流量的填「暂无」', () => {
+    const S = ctx.__app.S;
+    S.posts = [
+      { t: '有流量的一篇', v: 38300, cat: 'B', d: '2026-11-29', b: '截图导入' },
+      { t: '没流量的一篇', v: 0, cat: 'C', d: '2026-11-20', b: '手动' },
+    ];
+    S.corpus = [{ t: '成稿库里的孤篇', d: '2026-11-18' }, { t: '有流量的一篇' }];
+    const r = ctx.exportCsv();
+    const lines = r.txt.replace(/^\ufeff/, '').split('\r\n');
+    assert.equal(lines[0], '"序号","标题","流量","分类","日期","来源"');
+    assert.equal(r.n, 3);
+    assert.equal(lines[1], '"1","有流量的一篇","38300","B","2026-11-29","截图导入"');
+    assert.equal(lines[2], '"2","没流量的一篇","暂无","C","2026-11-20","手动"');
+    assert.equal(lines[3], '"3","成稿库里的孤篇","暂无","","2026-11-18","成稿库"');
+  });
+
+  it('导出 CSV 会转义引号，不会撑破列', () => {
+    const S = ctx.__app.S;
+    S.posts = [{ t: '带"引号"的标题', v: 100, cat: 'A', d: '2026-11-29', b: '手动' }];
+    S.corpus = [];
+    const txt = ctx.exportCsv().txt.split('\r\n')[1];
+    assert.equal(txt, '"1","带""引号""的标题","100","A","2026-11-29","手动"');
+  });
+
   it('mergeReads 排除段边界读数，按众数取流量', () => {
     const agg = new Map();
     agg.set('A', [{ title: 'A', views: 999, edge: true }, { title: 'A', views: 100, edge: false }, { title: 'A', views: 100, edge: false }]);

@@ -651,6 +651,19 @@ function pageReview(){
     ${(S.corpus||[]).slice(-5).reverse().map(x=>'<div class="it"><div style="flex:1;overflow:hidden;text-overflow:ellipsis">'+esc(x.t)+'</div><span class="xs mut">'+(x.v||0)+'</span></div>').join('')}
   </div>`;
 }
+/* 导出台账：一篇一行，有流量填数字，没有写「暂无」；台账 + 成稿库里没进台账的篇目都覆盖 */
+function exportCsv(){
+  const rows=[['序号','标题','流量','分类','日期','来源']];
+  postOrder().forEach(p=>{
+    rows.push([rows.length, p.t, (p.v>0?p.v:'暂无'), p.cat||'B', p.d||'', p.b||'手动']);
+  });
+  const inPost=t=>S.posts.some(p=>sim(p.t,t)>=0.85);
+  (S.corpus||[]).slice().reverse().forEach(c=>{
+    if(!inPost(c.t)) rows.push([rows.length, c.t, (c.v>0?c.v:'暂无'), '', c.d||'', '成稿库']);
+  });
+  const txt=rows.map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(',')).join('\r\n');
+  return {txt:'\ufeff'+txt, n:rows.length-1};
+}
 function pageReview_bind(){
   const v=document.getElementById('view');
   const f=document.getElementById('rvFile'); if(f)f.onchange=e=>{const file=e.target.files[0];if(file)openImport(file)};
@@ -662,8 +675,9 @@ function pageReview_bind(){
     save(); render(); toast('已加入台账');
   };
   const ex=document.getElementById('rvCsv'); if(ex)ex.onclick=()=>{
-    const txt='标题,流量,小时,分类,日期\n'+S.posts.map(p=>'"'+p.t.replace(/"/g,'""')+'",'+(p.v||0)+','+(p.h||0)+','+(p.cat||'B')+','+(p.d||'')).join('\n');
-    download('okx_台账.csv',txt);
+    const r=exportCsv();
+    download('okx台账-'+today().replace(/-/g,'')+'.csv', r.txt);
+    toast('已导出 '+r.n+' 篇');
   };
   const rs=document.getElementById('rvReset'); if(rs)rs.onclick=()=>{
     if(confirm('清空台账，恢复 23 篇种子？')){S.posts=JSON.parse(JSON.stringify(D.posts));save();render()}
@@ -1632,6 +1646,14 @@ async function exFacts(btn){
   finally{ btn.disabled=false; btn.textContent='模型扩写' }
 }
 function download(name,txt){
+  /* 桌面版走系统保存对话框，网页版走浏览器下载 */
+  if(window.okxBridge&&okxBridge.saveText){
+    okxBridge.saveText(name,txt).then(r=>{
+      if(r&&r.ok) toast('已保存到 '+r.path);
+      else if(r&&!r.canceled) toast('导出失败：'+(r.error||'未知'));
+    }).catch(e=>toast('导出失败：'+((e&&e.message)||e)));
+    return;
+  }
   const b=new Blob([txt],{type:'text/plain;charset=utf-8'});
   const a=document.createElement('a'); a.href=URL.createObjectURL(b); a.download=name; a.click();
   setTimeout(()=>URL.revokeObjectURL(a.href),1500);

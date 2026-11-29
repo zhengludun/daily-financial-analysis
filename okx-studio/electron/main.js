@@ -193,6 +193,26 @@ ipcMain.handle('app:info', () => ({
   dataDir: app.getPath('userData')
 }));
 
+ipcMain.handle('app:saveText', async (e, name, text) => {
+  const safeName = String(name || 'okx导出.txt').replace(/[\\/:*?"<>|]/g, '_');
+  const r = await dialog.showSaveDialog(win, {
+    title: '导出',
+    defaultPath: path.join(app.getPath('documents'), safeName),
+    filters: [
+      { name: 'CSV', extensions: ['csv'] },
+      { name: '文本', extensions: ['txt'] },
+      { name: 'JSON', extensions: ['json'] }
+    ]
+  });
+  if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+  try {
+    fs.writeFileSync(r.filePath, String(text == null ? '' : text), 'utf8');
+    return { ok: true, path: r.filePath };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
 ipcMain.handle('app:export', async () => {
   if (!store) return { ok: false, error: 'no store' };
   const stamp = new Date().toISOString().slice(0, 10);
