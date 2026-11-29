@@ -84,9 +84,30 @@ bash tests/run.sh
 - 桌面版：`%APPDATA%\okx-studio\data\`（macOS/Linux 在 `~/.config/okx-studio/data/`）
 - 台账 `store.json` 里 Key 存空串，真 Key 在 `secret.bin`，机器绑定；`backups/` 每天一份，留 14 天
 
+## 安卓版（APK）
+
+同一份 HTML 打进 WebView 壳，`android/` 下是整份工程：
+
+- 包名 `com.luke.dailyfinance`，`minSdk 24`（Android 7.0 起）
+- 页面来自 `每日金融分析.html`，构建时复制成 `assets/index.html`
+- 导出走原生桥接：CSV 存进系统「下载」目录，Android 10+ 用 MediaStore 不需要权限；9 及以下才申请写存储
+- 选图走系统相册（`onShowFileChooser`），长截图直接给模型读
+- 构建：`bash android/build.sh`，产物 `每日金融分析-安卓版.apk`
+- 签名：`android/keystore.jks`，换机器要带走，否则装不上覆盖安装
+- 老内核兼容：`\p{...}` 那类正则改成运行时构造，避免低版本 WebView 解析失败白屏
+
 ## 版本历史
 
 更早的版本没有留下源码，仓库从 v4 开始正式做版本管理，每个版本对应一个 git tag，以后每次发版在这里追加。
+
+### v4.4.0 — 2026-11-29
+
+- **出安卓 APK**：`android/` 下是 WebView 壳工程，把同一份 HTML 打进 `assets/index.html`，写稿、识别、权重三端完全一致
+- **导出接原生**：CSV 存到系统「下载」目录，Android 10+ 走 MediaStore 免权限，9 及以下才申请写存储
+- **选图接系统相册**：`onShowFileChooser` 拉起图片选择器，长截图直接喂给模型
+- **老内核兼容**：`norm()` 里的 `\p{Extended_Pictographic}` 改成运行时构造正则，低版本 WebView 不再因为语法解析失败白屏
+- **构建可复现**：`bash android/build.sh`，aapt2 → javac → d8 → zipalign → apksigner 一条链，产物 65KB
+- **本地验证**：用裸 Chromium 以 `file://` 打开同一份 HTML，自检 30/30、canvas 读像素正常、直连 DeepSeek 返回 200（CORS 允许 null 源），桥接导出可用
 
 ### v4.3.0 — 2026-11-29
 

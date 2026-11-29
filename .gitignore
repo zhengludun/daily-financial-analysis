@@ -3,3 +3,9 @@ okx-studio/dist/
 *.zip
 .tmp-tool-results/
 *.log
+
+# 安卓构建产物与签名
+android/build/
+android/keystore.jks
+android/*.apk
+android/*.idsig

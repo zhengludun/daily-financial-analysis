@@ -136,7 +136,15 @@ function fp(p){
   return String(Number(p.toPrecision(4)));
 }
 function pct(v){v=Number(v)||0;return (v>=0?'+':'')+v.toFixed(2)+'%'}
-function norm(s){return String(s).replace(/[\s，。、：:；;！!？?（）()「」“”"'’‘·—\-]/g,'').replace(/\p{Extended_Pictographic}/gu,'')}
+/* 部分老版本安卓 WebView 不支持 \p{...} 字面量，会导致整个脚本解析失败（白屏），
+   这里改成运行时构造 + 兜底，老内核只是少去掉几个表情符号，不影响功能 */
+let EMOJI_RE=null;
+try{ EMOJI_RE=new RegExp('[\\p{Extended_Pictographic}]','gu'); }catch(e){ EMOJI_RE=null; }
+function norm(s){
+  let t=String(s).replace(/[\s，。、：:；;！!？?（）()「」“”"'’‘·—\-]/g,'');
+  if(EMOJI_RE) t=t.replace(EMOJI_RE,'');
+  return t;
+}
 function bigrams(s){s=norm(s);const b=new Set();for(let i=0;i<s.length-1;i++)b.add(s.slice(i,i+2));return b}
 function sim(a,b){const A=bigrams(a),B=bigrams(b);if(!A.size||!B.size)return 0;let n=0;for(const x of A)if(B.has(x))n++;return n/(A.size+B.size-n)}
 
@@ -1646,6 +1654,12 @@ async function exFacts(btn){
   finally{ btn.disabled=false; btn.textContent='模型扩写' }
 }
 function download(name,txt){
+  /* 安卓 APK：走原生保存到系统「下载」目录 */
+  if(window.AndroidBridge&&AndroidBridge.saveText){
+    try{ toast('已保存到 '+String(AndroidBridge.saveText(String(name),String(txt)))); }
+    catch(e){ toast('导出失败：'+((e&&e.message)||e)); }
+    return;
+  }
   /* 桌面版走系统保存对话框，网页版走浏览器下载 */
   if(window.okxBridge&&okxBridge.saveText){
     okxBridge.saveText(name,txt).then(r=>{
