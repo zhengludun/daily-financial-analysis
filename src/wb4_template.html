@@ -1086,17 +1086,32 @@ function blankCuts(){
       for(let x=0;x<iw;x+=gx){ if(near(off+x*4)) n++; t++; }
       blank[y]= (n/t)>0.985 ? 1 : 0;
     }
+    /* 只保留「宽空白带」（≥50px）：卡片内部的行间空白只有 28~40px，
+       卡片之间的间隔带约 68~70px，天然每张卡片一个 */
     const raw=[]; let s=-1;
     for(let y=0;y<=ih;y++){
       const v=y<ih?blank[y]:0;
       if(v){ if(s<0) s=y; }
-      else{ if(s>=0 && y-s>=55) raw.push(Math.round((s+y)/2)); s=-1; }
+      else{ if(s>=0 && y-s>=50) raw.push(Math.round((s+y)/2)); s=-1; }
     }
-    /* 卡片之间只有一个宽空白，距离太近的候选属于卡片内部，丢掉 */
+    /* 间隔 ≥400 去重，防止同一张卡片附近出现两个候选 */
     const cuts=[]; let last=-9999;
-    raw.forEach(c=>{ if(c-last>=450){ cuts.push(c); last=c; } });
+    raw.forEach(c=>{ if(c-last>=400){ cuts.push(c); last=c; } });
     return cuts;
   }catch(e){ return []; }
+}
+/* 多段读数合并：段首/段尾卡片可能被切（edge），优先取段内中间位置的读数，再按众数决定 */
+function mergeReads(agg){
+  const pick=arr=>{
+    const reliable=arr.filter(x=>!x.edge);
+    const pool=reliable.length?reliable:arr;
+    const vals=pool.map(x=>x.views).filter(v=>v!=null&&v>0);
+    if(!vals.length){ const any=arr.map(x=>x.views).find(v=>v!=null); return any==null?0:any; }
+    const freq=new Map();
+    vals.forEach(v=>freq.set(v,(freq.get(v)||0)+1));
+    return [...freq.entries()].sort((a,b)=>b[1]-a[1]||b[0]-a[0])[0][0];
+  };
+  return [...agg.values()].map(arr=>({title:arr[0].title,views:pick(arr)}));
 }
 async function ocrByModel(){
   const iw=IMP.img.width, ih=IMP.img.height;
@@ -1104,19 +1119,25 @@ async function ocrByModel(){
   const W=Math.round(iw*scale), H=Math.round(ih*scale);
   /* 优先在卡片空白带切；找不到空白带就按 2200px 硬切 */
   const cuts=blankCuts().map(c=>Math.round(c*scale));
+  /* 空白带数量够（至少能把图切成几段）就按卡片切；否则走重叠兜底 */
+  const minCuts=Math.max(1,Math.floor(H/2400));
   const plan=[];
-  let cur=0;
-  while(cur<H-80){
-    let next=Math.min(H,cur+2200);
-    if(next<H-80){
-      let best=-1;
-      for(const c of cuts){ if(c>cur+900 && c<=cur+2400) best=c; }
-      /* 落到卡片空白带就按卡片切；找不到就退 1700（段高 2200、重叠 500），保证每条都完整出现 */
-      next = best>0 ? best : Math.min(H,cur+1700);
+  if(cuts.length>=minCuts){
+    let cur=0;
+    while(cur<H-80){
+      let next=H;
+      for(const c of cuts){ if(c>cur+800 && c<=cur+2600) next=c; }
+      if(H-next<300) next=H;
+      plan.push([cur,next-cur]); cur=next;
     }
-    if(H-next<300) next=H;
-    plan.push([cur,Math.min(2600,next-cur)]);
-    cur=next;
+  }else{
+    /* 段高 2200、步长 1400（重叠 800），任何卡片都完整落在至少一段里 */
+    let cur=0;
+    while(cur<H-80){
+      let next=Math.min(H,cur+1400);
+      if(H-next<300) next=H;
+      plan.push([cur,Math.min(2200,H-cur)]); cur=next;
+    }
   }
   if(!plan.length) plan.push([0,H]);
   const cut=([y,hh])=>{
@@ -1129,18 +1150,18 @@ async function ocrByModel(){
   for(let k=0;k<n;k+=CONC){
     const grp=plan.slice(k,k+CONC).map((p,i)=>
       visionChat(cut(p), n>1?('这是长截图的第 '+(k+i+1)+' / '+n+' 段。'):'')
+        .then(got=>got.map((x,idx)=>({...x,edge:idx===0||idx===got.length-1})))
         .catch(e=>{ logev('读图段失败',{seg:k+i+1,msg:String((e&&e.message)||e).slice(0,90)}); return []; }));
     (await Promise.all(grp)).forEach(g=>parts.push(g));
   }
-  /* 合并：段边界上偶尔会把数字读空，同一标题以「有流量」的那次为准 */
-  const map=new Map();
+  /* 合并：段首/段尾的卡片可能被切（edge），优先取「段内中间位置」的读数，再按众数决定 */
+  const agg=new Map();
   parts.forEach(list=>list.forEach(x=>{
     const k=norm(x.title); if(!k) return;
-    const prev=map.get(k);
-    if(!prev) map.set(k,x);
-    else if((prev.views==null||prev.views===0)&&x.views!=null&&x.views>0) map.set(k,x);
+    if(!agg.has(k)) agg.set(k,[]);
+    agg.get(k).push(x);
   }));
-  return [...map.values()].map(x=>({title:x.title,views:x.views==null?0:x.views})).slice(0,40);
+  return mergeReads(agg).slice(0,40);
 }
 async function runOCR(ov){
   const res=ov.querySelector('#ovRes');

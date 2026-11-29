@@ -242,6 +242,17 @@ describe('截图导入与流量权重', () => {
     assert.ok(Math.abs(w.A + w.B + w.C - 1) < 0.02);
   });
 
+  it('mergeReads 排除段边界读数，按众数取流量', () => {
+    const agg = new Map();
+    agg.set('A', [{ title: 'A', views: 999, edge: true }, { title: 'A', views: 100, edge: false }, { title: 'A', views: 100, edge: false }]);
+    agg.set('B', [{ title: 'B', views: null, edge: false }, { title: 'B', views: 50, edge: true }]);
+    agg.set('C', [{ title: 'C', views: null, edge: false }]);
+    const out = ctx.mergeReads(agg);
+    assert.equal(out.find(x => x.title === 'A').views, 100);
+    assert.equal(out.find(x => x.title === 'B').views, 50);
+    assert.equal(out.find(x => x.title === 'C').views, 0);
+  });
+
   it('模型给 null 时不硬填 0，留给合并去补', () => {
     const r = ctx.parseItems('{"items":[{"title":"等 SEI 回到高点，你的仓位还在吗","views":null},{"title":"你以为在买 ZEC，其实在买结构","views":"3.83万"}]}');
     assert.equal(r.length, 2);
