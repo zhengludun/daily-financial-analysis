@@ -61,14 +61,29 @@ public class MainActivity extends Activity {
                     pendingChooser.onReceiveValue(null);
                 }
                 pendingChooser = cb;
+                /* 选图只给图片类型；导入备份要给全部类型，因为不少文件管理器把 .json 报成 octet-stream，
+                   若限定成 application/json 会直接选不到文件 */
+                String mime = "*/*";
+                try {
+                    String[] accepts = params == null ? null : params.getAcceptTypes();
+                    if (accepts != null && accepts.length > 0 && accepts[0] != null
+                            && accepts[0].toLowerCase().startsWith("image")) {
+                        mime = "image/*";
+                    }
+                } catch (Exception ignored) {
+                }
                 Intent i = new Intent(Intent.ACTION_GET_CONTENT);
                 i.addCategory(Intent.CATEGORY_OPENABLE);
-                i.setType("image/*");
+                i.setType(mime);
+                if ("*/*".equals(mime)) {
+                    i.putExtra(Intent.EXTRA_MIME_TYPES,
+                            new String[]{"application/json", "text/plain", "application/octet-stream"});
+                }
                 try {
-                    startActivityForResult(Intent.createChooser(i, "选择复盘截图"), 1001);
+                    startActivityForResult(Intent.createChooser(i, "选择文件"), 1001);
                 } catch (Exception e) {
                     pendingChooser = null;
-                    Toast.makeText(MainActivity.this, "没有可用的图片选择器", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(MainActivity.this, "没有可用的文件选择器", Toast.LENGTH_SHORT).show();
                     return false;
                 }
                 return true;

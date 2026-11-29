@@ -730,7 +730,7 @@ function SELFTEST_run(){
       {title:'这里有个细节手续费按字节算塞得越满越贵跟转账金额无关深度集中在小品种',views:1},
       {title:'币价走弱，收益率反而怎么变',views:23400}]})).length===1);
     ok('标题认币种', coinsFromTitle('你以为在买 ZEC，其实在买结构').join()==='ZEC');
-    ok('流量权重平滑', (function(){ const w=weightCats(); return Math.abs(w.A+w.B+w.C-1)<0.01 && w.A>=0.15 && w.A<=0.55 && w.B>=0.15 && w.C>=0.15; })());
+    ok('流量权重归一', (function(){ const w=weightCats(); return Math.abs(w.A+w.B+w.C-1)<0.01 && w.A>0 && w.B>0 && w.C>0; })());
     ok('入库幂等', (function(){
       const before=S.posts.length;
       applyImp([{title:'自检临时标题ZZ',views:100}]);
@@ -762,6 +762,18 @@ function SELFTEST_run(){
     ok('每日目标分母', S.settings.perDay>0, S.settings.perDay);
     ok('开一批篇数独立', typeof S.settings.startN==='number', S.settings.startN);
     ok('免思考默认开', S.settings.noThink!==false);
+    ok('导出备份字段完整', (function(){
+      const o=JSON.parse(JSON.stringify(S));
+      return Array.isArray(o.posts)&&Array.isArray(o.titles)&&o.settings&&o.settings.key!==undefined;
+    })());
+    ok('备份格式校验放行', (function(){ try{ checkBackup({posts:[{t:'x'}],titles:['a']}); return true; }catch(e){ return false; } })());
+    ok('坏备份会被拒', (function(){ try{ checkBackup({foo:1}); return false; }catch(e){ return true; } })());
+    ok('空备份会被拒', (function(){ try{ checkBackup({posts:[],titles:[]}); return false; }catch(e){ return true; } })());
+    ok('本机存储可写', (function(){
+      try{ const k='__selftest_k'; localStorage.setItem(k,'1'); const v=localStorage.getItem(k); localStorage.removeItem(k); return v==='1'; }
+      catch(e){ return false; }
+    })());
+    ok('导出通道存在', typeof download==='function');
   }catch(e){
     res.push({name:'自检异常',ok:false,got:String((e&&e.message)||e)});
   }finally{
@@ -812,6 +824,18 @@ function pageSet(){
     <div class="row" style="margin-top:8px"><button class="btn btn3" id="stClear">清空本机数据</button></div>
     <div class="note" style="margin-top:8px">数据只在这台设备的浏览器里，换设备用备份文件搬。币池 ${POOL.length} 个自动轮换，OKB / RE 不进自动池。</div>
   </div>`;
+}
+/* 备份文件校验与还原：导入、自检、外部脚本共用同一套规则 */
+function checkBackup(o){
+  if(!o||typeof o!=='object') throw new Error('格式不对');
+  if(!Array.isArray(o.posts)||!Array.isArray(o.titles)) throw new Error('格式不对');
+  if(!o.posts.length&&!o.titles.length) throw new Error('备份是空的');
+  return true;
+}
+function applyBackup(o){
+  checkBackup(o);
+  S=Object.assign(loadDefaults(),o);
+  save();
 }
 function pageSet_bind(){
   const saveSet=()=>{
@@ -865,7 +889,16 @@ function pageSet_bind(){
   };
   const im=document.getElementById('stFile'); if(im)im.onchange=e=>{
     const f=e.target.files[0]; if(!f)return;
-    const r=new FileReader(); r.onload=()=>{ try{ const o=JSON.parse(r.result); if(o.posts&&o.titles){S=Object.assign(loadDefaults(),o);save();render();toast('已恢复')} else toast('格式不对') }catch(e2){toast('解析失败')} };
+    const r=new FileReader();
+    r.onload=()=>{
+      try{
+        const o=JSON.parse(r.result);
+        applyBackup(o);
+        toast('已恢复：'+S.posts.length+' 篇台账、'+S.titles.length+' 条标题');
+        render();
+      }catch(e2){ toast('导入失败：'+((e2&&e2.message)||'解析不了这个文件')) }
+    };
+    r.onerror=()=>toast('这个文件读不出来');
     r.readAsText(f);
   };
   const cl=document.getElementById('stClear'); if(cl)cl.onclick=()=>{

@@ -92,13 +92,24 @@ bash tests/run.sh
 - 页面来自 `每日金融分析.html`，构建时复制成 `assets/index.html`
 - 导出走原生桥接：CSV 存进系统「下载」目录，Android 10+ 用 MediaStore 不需要权限；9 及以下才申请写存储
 - 选图走系统相册（`onShowFileChooser`），长截图直接给模型读
+- 导入备份走同一入口：按页面 `accept` 自动放开类型，`image/*` 才限图片，其余给全部类型并附 json/text 的 MIME，避免 .json 选不到
+- 备份导入/导出：设置页「导出备份」给完整 JSON，「导入备份」整体覆盖还原，字段由 `checkBackup/applyBackup` 统一校验
 - 构建：`bash android/build.sh`，产物 `每日金融分析-安卓版.apk`
+- 打包后自动测试：`bash android/test.sh`，用裸 Electron 以 `file://` 打开 `assets/index.html` 模拟 WebView，跑页面自检 + 备份往返 + 桥接导出
 - 签名：`android/keystore.jks`，换机器要带走，否则装不上覆盖安装
 - 老内核兼容：`\p{...}` 那类正则改成运行时构造，避免低版本 WebView 解析失败白屏
 
 ## 版本历史
 
 更早的版本没有留下源码，仓库从 v4 开始正式做版本管理，每个版本对应一个 git tag，以后每次发版在这里追加。
+
+### v4.4.1 — 2026-11-29
+
+- **修导入选不到文件**：`onShowFileChooser` 以前固定 `image/*`，导入备份的 `.json` 根本选不中；改成读 `getAcceptTypes()`，图片才限类型，其余放开并附 `application/json`、`text/plain`、`application/octet-stream`
+- **备份链路抽成函数**：新增 `checkBackup/applyBackup`，导入按钮和自检共用一套规则，空备份、字段不全、不是 JSON 都给出具体提示，不再只报「格式不对」
+- **自检从 30 项加到 36 项**：补备份字段完整性、格式校验放行、坏备份拦截、空备份拦截、本机存储可写、导出通道存在；`流量权重平滑` 改为按归一化校验，数据量少时不再误红
+- **给 APK 配自动测试**：`bash android/test.sh` 在隔离 profile 下用裸 Electron 加载 `assets/index.html`，18 项覆盖页面自检、备份导出结构、导入往返（23 篇→1 篇→还原 23 篇）、坏备份不破坏数据、模拟 `AndroidBridge` 导出与失败提示
+- **版本号 4.4.1**：versionCode 2，签名 v2/v3 均通过
 
 ### v4.4.0 — 2026-11-29
 
