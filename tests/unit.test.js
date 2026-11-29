@@ -242,6 +242,13 @@ describe('截图导入与流量权重', () => {
     assert.ok(Math.abs(w.A + w.B + w.C - 1) < 0.02);
   });
 
+  it('模型给 null 时不硬填 0，留给合并去补', () => {
+    const r = ctx.parseItems('{"items":[{"title":"等 SEI 回到高点，你的仓位还在吗","views":null},{"title":"你以为在买 ZEC，其实在买结构","views":"3.83万"}]}');
+    assert.equal(r.length, 2);
+    assert.equal(r[0].views, null);
+    assert.equal(r[1].views, 38300);
+  });
+
   it('高流量币在排稿里出现更多', () => {
     const S = ctx.__app.S;
     for (let i = 0; i < 5; i++) S.posts.push({ t: 'ZEC测试' + i, v: 180000, h: 10, cat: 'B', c: ['ZEC'], d: '2026-11-20', b: '截图导入' });

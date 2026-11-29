@@ -991,7 +991,10 @@ function parseItems(t){
   if(!Array.isArray(arr)) return [];
   const BODYISH=/说白了|问题是|关键在于|这里有个细节|再往深一层|别忽略一点|换个说法|现报|近 ?24 ?小时|自动平|滑点大/;
   return arr.filter(x=>x&&x.title)
-    .map(x=>({title:String(x.title).replace(/新增|已存在|写入台账/g,'').replace(/[|·．]/g,' ').replace(/\s+/g,' ').trim(),views:numOf(x.views,'')}))
+    .map(x=>({
+      title:String(x.title).replace(/新增|已存在|写入台账/g,'').replace(/[|·．]/g,' ').replace(/\s+/g,' ').trim(),
+      views:(x.views===null||x.views===undefined||x.views==='')?null:numOf(x.views,'')
+    }))
     .filter(x=>x.title.length>=6 && x.title.length<=42 && !/^\d+$/.test(x.title) && /[A-Za-z\u4e00-\u9fa5]/.test(x.title))
     .filter(x=>!BODYISH.test(x.title))
     .filter(x=>!/每日资讯|每日快讯|作品集?$|主页$|快讯$/.test(x.title))
@@ -1023,7 +1026,7 @@ async function visionChat(cv, hint){
       messages:[
         {role:'system',content:'你是截图信息提取器，只输出 JSON，不解释。'},
         {role:'user',content:[
-          {type:'text',text:'这是币圈作品列表截图。逐行提取「标题」和「流量数字」，输出 {"items":[{"title":"完整标题","views":数字}]}。标题要完整不要截断；只取作品标题，不要界面文字（新增/已存在/写入台账/标题对上等）；流量带万/千要换算成整数，例如 3.83万=38300。只输出 JSON。'+(hint||'')},
+          {type:'text',text:'这是币圈作品列表截图，每条作品是一张卡片：顶部一行是「账号名 + 时间」，下面是标题，再下面是正文，卡片最底部有一个条形图标加一个数字，那个数字是这条作品的流量。规则：1) 流量必须取该卡片自己最底部的数字，绝不能借用上一条或下一条的数字，看不到就写 null；2) 标题完整不要截断；3) 流量带万/千换算成整数，例如 3.83万=38300；4) 只取作品标题，不要界面文字（新增/已存在/写入台账/标题对上等）；5) 只输出 JSON {"items":[{"title":"完整标题","views":数字}]}。'+(hint||'')},
           {type:'image_url',image_url:{url:'data:image/jpeg;base64,'+b64}}
         ]}
       ]
@@ -1058,27 +1061,86 @@ async function visionChat(cv, hint){
   }
   throw lastErr||new Error('读图失败');
 }
+/* 沿卡片之间的空白横带切段：切点落在两张卡片中间，
+   模型就不会把上一条的流量数字错配给下一条（这是「识别成 0 / 数字错位」的根因） */
+function blankCuts(){
+  try{
+    const iw=IMP.img.width, ih=IMP.img.height;
+    const cv=document.createElement('canvas'); cv.width=iw; cv.height=ih;
+    const g=cv.getContext('2d'); g.drawImage(IMP.img,0,0);
+    const px=g.getImageData(0,0,iw,ih).data;
+    /* 背景色取采样众数，避免左上角状态栏像素冒充背景 */
+    const hist=new Map(); let bestK='', bestN=0;
+    for(let y=0;y<ih;y+=8) for(let x=0;x<iw;x+=8){
+      const i=(y*iw+x)*4;
+      const k=((px[i]>>4)<<8)|((px[i+1]>>4)<<4)|(px[i+2]>>4);
+      const n=(hist.get(k)||0)+1; hist.set(k,n);
+      if(n>bestN){ bestN=n; bestK=k; }
+    }
+    const bg=[((bestK>>8)&15)*16+8, ((bestK>>4)&15)*16+8, (bestK&15)*16+8];
+    const near=(i)=>Math.abs(px[i]-bg[0])<14&&Math.abs(px[i+1]-bg[1])<14&&Math.abs(px[i+2]-bg[2])<14;
+    const gx=Math.max(1,Math.floor(iw/120));
+    const blank=new Uint8Array(ih);
+    for(let y=0;y<ih;y++){
+      let n=0,t=0; const off=y*iw*4;
+      for(let x=0;x<iw;x+=gx){ if(near(off+x*4)) n++; t++; }
+      blank[y]= (n/t)>0.985 ? 1 : 0;
+    }
+    const raw=[]; let s=-1;
+    for(let y=0;y<=ih;y++){
+      const v=y<ih?blank[y]:0;
+      if(v){ if(s<0) s=y; }
+      else{ if(s>=0 && y-s>=55) raw.push(Math.round((s+y)/2)); s=-1; }
+    }
+    /* 卡片之间只有一个宽空白，距离太近的候选属于卡片内部，丢掉 */
+    const cuts=[]; let last=-9999;
+    raw.forEach(c=>{ if(c-last>=450){ cuts.push(c); last=c; } });
+    return cuts;
+  }catch(e){ return []; }
+}
 async function ocrByModel(){
   const iw=IMP.img.width, ih=IMP.img.height;
   const scale=Math.min(1,1200/iw);
   const W=Math.round(iw*scale), H=Math.round(ih*scale);
-  const segH=2000, OV=100;              /* 段间留 100px 重叠，避免标题被切在边界 */
-  const step=segH-OV;
-  const segs=Math.max(1,Math.ceil((H-OV)/step));
-  let items=[];
-  for(let i=0;i<segs;i++){
-    const y=Math.max(0,i*step);
-    const hh=Math.min(segH,H-y);
-    if(hh<=0) break;
+  /* 优先在卡片空白带切；找不到空白带就按 2200px 硬切 */
+  const cuts=blankCuts().map(c=>Math.round(c*scale));
+  const plan=[];
+  let cur=0;
+  while(cur<H-80){
+    let next=Math.min(H,cur+2200);
+    if(next<H-80){
+      let best=-1;
+      for(const c of cuts){ if(c>cur+900 && c<=cur+2400) best=c; }
+      /* 落到卡片空白带就按卡片切；找不到就退 1700（段高 2200、重叠 500），保证每条都完整出现 */
+      next = best>0 ? best : Math.min(H,cur+1700);
+    }
+    if(H-next<300) next=H;
+    plan.push([cur,Math.min(2600,next-cur)]);
+    cur=next;
+  }
+  if(!plan.length) plan.push([0,H]);
+  const cut=([y,hh])=>{
     const cv=document.createElement('canvas'); cv.width=W; cv.height=hh;
     const g=cv.getContext('2d');
     g.drawImage(IMP.img,0,Math.round(y/scale),iw,Math.round(hh/scale),0,0,W,hh);
-    const part=await visionChat(cv, segs>1?('这是长截图的第 '+(i+1)+' / '+segs+' 段。'):'');
-    items=items.concat(part);
-    if(items.length>60) break;
+    return cv;
+  };
+  const n=plan.length, parts=[], CONC=4;
+  for(let k=0;k<n;k+=CONC){
+    const grp=plan.slice(k,k+CONC).map((p,i)=>
+      visionChat(cut(p), n>1?('这是长截图的第 '+(k+i+1)+' / '+n+' 段。'):'')
+        .catch(e=>{ logev('读图段失败',{seg:k+i+1,msg:String((e&&e.message)||e).slice(0,90)}); return []; }));
+    (await Promise.all(grp)).forEach(g=>parts.push(g));
   }
-  const seen=new Set();
-  return items.filter(x=>{ const k=norm(x.title); if(seen.has(k))return false; seen.add(k); return true; }).slice(0,40);
+  /* 合并：段边界上偶尔会把数字读空，同一标题以「有流量」的那次为准 */
+  const map=new Map();
+  parts.forEach(list=>list.forEach(x=>{
+    const k=norm(x.title); if(!k) return;
+    const prev=map.get(k);
+    if(!prev) map.set(k,x);
+    else if((prev.views==null||prev.views===0)&&x.views!=null&&x.views>0) map.set(k,x);
+  }));
+  return [...map.values()].map(x=>({title:x.title,views:x.views==null?0:x.views})).slice(0,40);
 }
 async function runOCR(ov){
   const res=ov.querySelector('#ovRes');
