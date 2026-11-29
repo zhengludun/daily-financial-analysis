@@ -642,6 +642,56 @@ function pageReview_bind(){
 }
 
 /* ===== 设置 ===== */
+/* ===== 内置自检：不联网、不改数据，点一下就能知道这版有没有坏 ===== */
+function SELFTEST_run(){
+  const bak=JSON.stringify(S);
+  const res=[];
+  const eq=(name,got,want)=>res.push({name:name,ok:got===want,got:got,want:want});
+  const ok=(name,cond,detail)=>res.push({name:name,ok:!!cond,got:detail===undefined?'':detail});
+  try{
+    eq('字数统计', chars('a b，c'), 4);
+    eq('价格格式 大额', fp(59401.34), '59401');
+    eq('价格格式 小数', fp(0.05), '0.05');
+    eq('百分比格式', pct(-2), '-2.00%');
+    eq('标题相似 同题', Math.round(sim('大饼回到整数关口','大饼回到整数关口')*100)/100, 1);
+    ok('标题相似 无关', sim('abc','xyz')===0);
+    ok('清理模型输出', !cleanText('```html\n正文\n```').includes('```'));
+    ok('接口地址规范化', /\/v\d+$/.test(apiBase()));
+    eq('错误码 402', errCode(402,''), 'quota');
+    eq('错误码 401', errCode(401,''), 'auth');
+    eq('错误码 429', errCode(429,''), 'rate');
+
+    const items=planBatch(3);
+    ok('排稿篇数', items.length===3, items.length);
+    ok('每篇三币不重复', items.every(it=>it.coins.length===3&&new Set(it.coins).size===3));
+    ok('不排 OKB/RE', items.every(it=>!it.coins.includes('OKB')&&!it.coins.includes('RE')));
+    ok('同批组合不重复', new Set(items.map(x=>x.coins.slice().sort().join())).size===items.length);
+    ok('相邻重叠不超2', (function(){for(let i=1;i<items.length;i++){if(items[i-1].coins.filter(c=>items[i].coins.includes(c)).length>2)return false;}return true;})());
+    const r=checkArticle(items[0]);
+    ok('本地成稿合规则', r.all, '字'+r.chars+' $'+r.dollar+' 雷'+r.ban.length);
+    ok('能抓雷区词', checkArticle({body:items[0].body+' 合约',title:items[0].title,coins:items[0].coins}).ban.length>0);
+    ok('能抓 $ 数量错', checkArticle({body:items[0].body.replace(/\$[A-Za-z0-9]+/,'X'),title:items[0].title,coins:items[0].coins}).dollar===2);
+
+    const before=(S.corpus||[]).length;
+    corpusAdd({title:'自检临时标题'+Date.now(),body:'x',coins:['BTC'],cat:'A'},true);
+    ok('成稿库能入库', (S.corpus||[]).length===before+1);
+    ok('每日目标分母', S.settings.perDay>0, S.settings.perDay);
+    ok('开一批篇数独立', typeof S.settings.startN==='number', S.settings.startN);
+    ok('免思考默认开', S.settings.noThink!==false);
+  }catch(e){
+    res.push({name:'自检异常',ok:false,got:String((e&&e.message)||e)});
+  }finally{
+    /* 原地还原，保持 S 引用不变，页面和外部快照都同步 */
+    try{
+      const o=JSON.parse(bak);
+      Object.keys(S).forEach(k=>{ if(!(k in o)) delete S[k]; });
+      Object.keys(o).forEach(k=>{ S[k]=o[k]; });
+    }catch(e){}
+  }
+  const pass=res.filter(x=>x.ok).length;
+  return {total:res.length,pass:pass,fail:res.length-pass,items:res};
+}
+
 function pageSet(){
   const s=S.settings;
   return `<div class="card">
@@ -671,6 +721,9 @@ function pageSet(){
     <div class="row"><button class="btn btn2" id="stExp">导出备份</button><label class="btn btn2" for="stFile" style="text-align:center;line-height:1.5">导入备份</label></div>
     <div class="row" style="margin-top:8px"><button class="btn btn3" id="stLog">导出诊断日志</button></div>
     <div class="tip">出问题先点这个，把下载到的 .log 发我，就不用你口述现象了。</div>
+    <div class="row" style="margin-top:8px"><button class="btn btn2" id="stSelf">运行自检</button></div>
+    <div id="stSelfOut" class="note" style="display:none;white-space:pre-wrap;margin-top:6px"></div>
+    <div class="tip">跑一遍内置用例，不联网、不动你的数据，一两秒出结果。</div>
     <input type="file" id="stFile" accept="application/json" hidden>
     <div class="row" style="margin-top:8px"><button class="btn btn3" id="stClear">清空本机数据</button></div>
     <div class="note" style="margin-top:8px">数据只在这台设备的浏览器里，换设备用备份文件搬。币池 ${POOL.length} 个自动轮换，OKB / RE 不进自动池。</div>
@@ -707,6 +760,17 @@ function pageSet_bind(){
   };
   const ex=document.getElementById('stExp'); if(ex)ex.onclick=()=>download('okx工作台备份.json',JSON.stringify(S,null,1));
   const lg=document.getElementById('stLog'); if(lg)lg.onclick=()=>exportLog();
+  const sf=document.getElementById('stSelf'); if(sf)sf.onclick=()=>{
+    const out=document.getElementById('stSelfOut');
+    const r=SELFTEST_run();
+    if(out){
+      out.style.display='block';
+      out.textContent='自检 '+r.total+' 项：通过 '+r.pass+'，失败 '+r.fail
+        + (r.fail?'\n'+r.items.filter(x=>!x.ok).map(x=>'✗ '+x.name+' → 实际 '+String(x.got)).join('\n'):'\n全部通过，这版的本地逻辑没坏');
+    }
+    logev('自检',{total:r.total,pass:r.pass,fail:r.fail});
+    toast(r.fail?('自检发现 '+r.fail+' 处问题'):'自检全部通过');
+  };
   const dg=document.getElementById('stDiag');
   const pk=document.getElementById('stPing'); if(pk)pk.onclick=async()=>{
     saveSet2();

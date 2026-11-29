@@ -158,6 +158,20 @@ describe('标题生成 makeTitle', () => {
   });
 });
 
+describe('页面内置自检 SELFTEST_run', () => {
+  it('23 项全部通过，且不改动用户数据', () => {
+    const ctx = loadApp();
+    const S = ctx.__app.S;
+    const before = JSON.stringify({ c: S.corpus.length, t: S.titles.length, p: S.posts.length });
+    const r = ctx.SELFTEST_run();
+    assert.equal(r.fail, 0, '失败项：' + r.items.filter(x => !x.ok).map(x => x.name).join('、'));
+    assert.equal(r.pass, r.total);
+    assert.ok(r.total >= 20);
+    const after = JSON.stringify({ c: S.corpus.length, t: S.titles.length, p: S.posts.length });
+    assert.equal(after, before);
+  });
+});
+
 describe('加载与默认设置', () => {
   it('首次加载拿到默认每日目标与计数结构', () => {
     const ctx = loadApp();
