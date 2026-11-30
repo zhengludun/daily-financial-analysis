@@ -4,7 +4,20 @@ import json, re, os, sys
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 TPL = os.path.join(BASE, 'wb4_template.html')
-OUT = os.path.join(os.path.dirname(BASE), '每日金融分析.html')
+ROOT = os.path.dirname(BASE)
+OUT = os.path.join(ROOT, '每日金融分析.html')
+
+# 版本号单一来源：根目录 VERSION 文件
+def read_version():
+    vf = os.path.join(ROOT, 'VERSION')
+    if not os.path.exists(vf):
+        print('ERROR: 缺少 VERSION 文件', file=sys.stderr); sys.exit(1)
+    v = open(vf, encoding='utf-8').read().strip()
+    if not re.match(r'^\d+\.\d+\.\d+$', v):
+        print('ERROR: VERSION 内容不是 x.y.z 形式: ' + repr(v), file=sys.stderr); sys.exit(1)
+    return v
+
+VER = read_version()
 
 titles = []
 with open(os.path.join(BASE, 'titles_used.txt'), encoding='utf-8') as f:
@@ -350,5 +363,9 @@ if '__DATA__' not in html:
     print('ERROR: placeholder missing', file=sys.stderr); sys.exit(1)
 html = html.replace('__DATA__', payload)
 open(OUT, 'w', encoding='utf-8').write(html)
-print('OK titles', len(titles), 'posts', len(posts), 'facts', len(F), 'coins', len(COINS))
+# 同时产出一份带版本号的副本，方便区分历史版本
+VEROUT = os.path.join(ROOT, '每日金融分析-v%s.html' % VER)
+open(VEROUT, 'w', encoding='utf-8').write(html)
+print('OK v%s titles %d posts %d facts %d coins %d' % (VER, len(titles), len(posts), len(F), len(COINS)))
 print('bytes', len(html.encode('utf-8')))
+print('vercopy', VEROUT)

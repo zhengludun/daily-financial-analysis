@@ -8,6 +8,16 @@ JHOME=/home/user/build/jdk-17.0.21.1+2
 export PATH=$JHOME/bin:$PATH
 cd "$ROOT/android"
 
+# 版本号单一来源：根目录 VERSION 文件；manifest 必须与之一致
+VER="$(cat "$ROOT/VERSION" | tr -d '[:space:]')"
+MVN="$(grep -o 'android:versionName="[^"]*"' AndroidManifest.xml | sed 's/.*="//;s/"$//')"
+if [ "$VER" != "$MVN" ]; then
+  echo "版本不一致：VERSION=$VER，AndroidManifest versionName=$MVN" >&2
+  echo "请先把 AndroidManifest.xml 的 versionName 改成 $VER（并同步递增 versionCode）" >&2
+  exit 1
+fi
+echo "version $VER"
+
 rm -rf build
 mkdir -p build/gen build/classes build/dex
 
@@ -46,4 +56,5 @@ $BT/apksigner sign --ks keystore.jks --ks-pass pass:luke123456 --key-pass pass:l
   --out "每日金融分析.apk" build/aligned.apk
 $BT/apksigner verify -v "每日金融分析.apk" | head -4
 cp "每日金融分析.apk" "$ROOT/每日金融分析-安卓版.apk"
-ls -lh "每日金融分析.apk" "$ROOT/每日金融分析-安卓版.apk"
+cp "每日金融分析.apk" "$ROOT/每日金融分析-安卓版-v$VER.apk"
+ls -lh "每日金融分析.apk" "$ROOT/每日金融分析-安卓版.apk" "$ROOT/每日金融分析-安卓版-v$VER.apk"

@@ -103,6 +103,13 @@ bash tests/run.sh
 
 更早的版本没有留下源码，仓库从 v4 开始正式做版本管理，每个版本对应一个 git tag，以后每次发版在这里追加。
 
+### v4.5.2 — 2026-11-30
+
+- **产物文件名统一带版本号**：交付件改为 `每日金融分析-v4.5.2.html`、`每日金融分析-安卓版-v4.5.2.apk`；不带版本号的旧名继续保留，因为构建脚本内部按它引用，不影响使用
+- **版本号只有一个来源**：根目录 `VERSION` 文件。网页构建读它决定副本文件名，APK 构建读它校验 `AndroidManifest` 的 versionName，两边不一致直接报错退出，杜绝「APK 显示一个版本、文件名写另一个版本」
+- **加版本一致性测试**：`tests/version.test.js` 校验 VERSION 格式、manifest 的 versionName 与之一致、带版本副本与主产物字节一致；node 测试从 45 项加到 50 项
+- **版本号 4.5.2**：versionCode 5，签名 v2/v3 均通过
+
 ### v4.5.1 — 2026-11-30
 
 - **修 APK 导出备份点了没反应**：原生 `Bridge` 的 `saveText/toast` 方法漏了 `@JavascriptInterface` 注解。minSdk 24 下，没标注解的方法在 JS 里是 `undefined`，页面以为有安卓桥、实际方法不存在，最后退回 `<a download>` 点击，而 WebView 没配下载监听，于是点了完全没反应。给两个方法补上注解，备份和 CSV 都能正常存进系统「下载」目录
