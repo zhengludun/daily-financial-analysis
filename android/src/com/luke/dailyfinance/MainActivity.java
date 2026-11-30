@@ -11,6 +11,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.view.KeyEvent;
+import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
@@ -129,6 +130,7 @@ public class MainActivity extends Activity {
 
     /** 暴露给页面的原生能力：把 CSV / JSON 存进系统「下载」目录 */
     public class Bridge {
+        @JavascriptInterface
         public String saveText(String name, String text) {
             String safe = String.valueOf(name).replaceAll("[\\\\/:*?\"<>|]", "_");
             try {
@@ -161,6 +163,7 @@ public class MainActivity extends Activity {
             }
         }
 
+        @JavascriptInterface
         public void toast(String msg) {
             final String m = String.valueOf(msg);
             runOnUiThread(new Runnable() {
