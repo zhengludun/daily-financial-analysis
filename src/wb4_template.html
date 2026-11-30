@@ -105,6 +105,8 @@ const CATN={A:'避坑·可操作',B:'钱·成本',C:'概念·结构'};
 const POOL=D.coins.filter(c=>!D.skip.includes(c.s));
 /* ============ 风险词权重模型（橙色条强信号 + 低流量弱信号） ============ */
 const RISK_FAIL=10, RISK_LOW=1, RISK_SOFT=4, RISK_HARD=8, LOW_RATIO=0.3;
+/* 字数口径集中管理：模型目标比上限低 25，给它爱往上限顶的习惯留缓冲 */
+const MIN_CHARS=400, MAX_CHARS=450, TARGET_CHARS=425, TRIM_TO=435;
 /* 通用词白名单：即使被橙色条统计，也只封顶在软风险，不进硬禁，防误伤 */
 const RISK_WHITE=['价格','手续费','节点','网络','代币','程序','收入','交易','成本','行情','地址','机制','结构','账号','平台','链上','费用','需求','报酬','任务','算力','渲染','系统','数据','时间','市场','品种','深度','滑点','档位','基金','订单','挂单','吃单','持仓','钱包','私钥','密钥'];
 /* 自动替换映射：确定性替换，不耗 token，长词先替换避免被短词覆盖 */
@@ -149,7 +151,8 @@ function load(){
       if(o&&o.titles&&o.titles.length) s.titles=o.titles;
     }catch(e){}
   }
-  s.settings=Object.assign({baseURL:'https://api.deepseek.com',model:'deepseek-chat',key:'',mode:'all',perDay:15,startN:15,rewriteN:3,noThink:true},s.settings||{});
+  s.settings=Object.assign({baseURL:'https://api.deepseek.com',model:'deepseek-chat',key:'',mode:'all',perDay:15,startN:15,rewriteN:3,noThink:true,humanRatio:0.5},s.settings||{});
+  if(typeof s.settings.humanRatio!=='number'||s.settings.humanRatio<0||s.settings.humanRatio>1) s.settings.humanRatio=0.5;
   if(s.settings.mode!=='local') s.settings.mode='all';
   s.titles=s.titles||[]; s.posts=s.posts||[]; s.corpus=s.corpus||[];
   if(!s.sent||typeof s.sent!=='object') s.sent={d:'',n:0};
@@ -193,7 +196,7 @@ function corpusAdd(it,silent){
   const t=(it.title||'').trim(); if(!t) return null;
   let e=S.corpus.find(x=>sim(x.t,t)>=0.8);
   if(e){ e.t=t; e.body=it.body; e.c=it.coins||e.c; e.d=today(); if(!silent) save(); return e; }
-  e={id:'c'+Date.now().toString(36)+Math.floor(Math.random()*1e4).toString(36),t,body:it.body,c:it.coins||[],cat:it.cat||'B',d:today(),v:0,src:'workbench'};
+  e={id:'c'+Date.now().toString(36)+Math.floor(Math.random()*1e4).toString(36),t,body:it.body,c:it.coins||[],cat:it.cat||'B',d:today(),v:0,src:'workbench',human:it.human?1:0};
   S.corpus.push(e);
   if(S.corpus.length>600) S.corpus=S.corpus.slice(-600);
   if(!S.titles.some(x=>sim(x,t)>=0.25)) S.titles.push(t);
@@ -410,6 +413,10 @@ function planBatch(n){
   const recent=recentCoins(10);
   const bc={}; recent.forEach(c=>bc[c]=(bc[c]||0)+1);
   const out=[]; const batchUsed=new Set(); const usedTitles=S.titles.concat(S.batch?S.batch.items.map(a=>a.title):[]);
+  /* A/B 实验：按 humanRatio 算出降AI组篇数，洗牌后均匀打散，避免堆在同一批前后 */
+  const humanN=Math.round(n*S.settings.humanRatio);
+  const humanFlags=Array.from({length:n},(_,i)=>i<humanN);
+  for(let fi=humanFlags.length-1;fi>0;fi--){const fj=Math.floor(Math.random()*(fi+1));const tmp=humanFlags[fi];humanFlags[fi]=humanFlags[fj];humanFlags[fj]=tmp;}
   for(let i=0;i<n;i++){
     let cat = i<n*cats.A?'A':(i<n*(cats.A+cats.B)?'B':'C');
     if(i%7===6&&Math.random()<0.5) cat='A';
@@ -439,7 +446,7 @@ function planBatch(n){
     const title=makeTitle(cat,coins,usedTitles,kw);
     usedTitles.push(title);
     const body=assemble(cat,coins,batchUsed);
-    out.push({id:'a'+i+'_'+Date.now().toString(36),cat,coins,title,body,used:false,tok:0});
+    out.push({id:'a'+i+'_'+Date.now().toString(36),cat,coins,title,body,used:false,tok:0,human:!!humanFlags[i]});
   }
   return out;
 }
@@ -460,10 +467,10 @@ function checkArticle(a,prev){
   const ov=prev?prev.coins.filter(x=>a.coins.includes(x)).length:0;
   const tsim=S.titles.some(t=>sim(t,a.title)>=0.25);
   return {
-    chars:c,charOK:c>=400&&c<=480,dollar:ds.length,dollarOK:ds.length===3,
+    chars:c,charOK:c>=MIN_CHARS&&c<=MAX_CHARS,dollar:ds.length,dollarOK:ds.length===3,
     ban,banOK:ban.length===0,soft,die,dieOK:die<=1,
     foot,footOK:foot>=3,qOK:q,over,overOK:over.length===0,ov,ovOK:ov<=2,tsim,
-    all:[c>=400&&c<=480,ds.length===3,ban.length===0,die<=1,foot>=3,q,over.length===0,ov<=2,!tsim].every(Boolean)
+    all:[c>=MIN_CHARS&&c<=MAX_CHARS,ds.length===3,ban.length===0,die<=1,foot>=3,q,over.length===0,ov<=2,!tsim].every(Boolean)
   };
 }
 
@@ -688,6 +695,15 @@ function pageReview(){
     <div class="tip">上传长截图 → 自动识别 → 边认边写进台账，不用再点按钮。改了标题或流量，点「写入台账」覆盖这一批。</div>
   </div>
   <div class="card">
+    <div class="h"><div class="t"><span class="dot"></span>降AI A/B 对照</div><div class="xs mut">当前降AI比例 ${Math.round(S.settings.humanRatio*100)}%</div></div>
+    ${(function(){
+      const ab=humanABStats();
+      const row=(name,x,cls)=>'<div class="tl"><span>'+name+'（'+x.n+'篇，'+x.vn+'篇有流量）</span><span class="v '+cls+'">'+(x.avg||'暂无')+'</span></div>';
+      return row('降AI组平均流量',ab.human,'ok')+row('原版组平均流量',ab.plain,'warn');
+    })()}
+    <div class="note" style="margin-top:8px">两组只在写法提示词上不同，选题与币种一致。样本太少（每组不到 5 篇有流量）先别下结论，攒够再去设置页调降AI比例。</div>
+  </div>
+  <div class="card">
     <div class="h"><div class="t"><span class="dot"></span>速率榜 Top10</div></div>
     ${top.map(p=>'<div style="margin:6px 0"><div class="xs" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(p.t)+'</div><div class="bar2" style="margin-top:3px"><i style="width:'+Math.round(((p.v||0)/Math.max(1,p.h||1))/maxr*100)+'%"></i></div></div>').join('')}
   </div>
@@ -711,6 +727,17 @@ function pageReview(){
     <div class="note">点「复制这篇」自动存入这里；上传截图后按标题匹配，流量回填到对应那篇。</div>
     ${(S.corpus||[]).slice(-5).reverse().map(x=>'<div class="it"><div style="flex:1;overflow:hidden;text-overflow:ellipsis">'+esc(x.t)+'</div><span class="xs mut">'+(x.v||0)+'</span></div>').join('')}
   </div>`;
+}
+/* A/B 对照统计：基于成稿库，按降AI组/原版组分别算篇数与平均流量（均值只计已回填流量的篇） */
+function humanABStats(){
+  const g={1:{n:0,vn:0,sum:0},0:{n:0,vn:0,sum:0}};
+  (S.corpus||[]).forEach(c=>{
+    const k=c.human?1:0;
+    g[k].n++;
+    if(c.v>0){g[k].vn++;g[k].sum+=c.v;}
+  });
+  const pack=x=>({n:x.n,vn:x.vn,avg:x.vn?Math.round(x.sum/x.vn):0});
+  return {human:pack(g[1]),plain:pack(g[0])};
 }
 /* 导出台账：一篇一行，有流量填数字，没有写「暂无」；台账 + 成稿库里没进台账的篇目都覆盖 */
 function exportCsv(){
@@ -863,6 +890,7 @@ function pageSet(){
       <option value="all" ${s.mode==='all'?'selected':''}>全模型</option>
     </select>
     <label class="f">每批精修篇数</label><input id="stRn" type="number" min="0" max="15" value="${s.rewriteN}">
+    <label class="f">降AI组比例（%，0=全原版、100=全降AI，实验期建议 50）</label><input id="stHuman" type="number" min="0" max="100" value="${Math.round(s.humanRatio*100)}">
     <div class="row" style="margin-top:10px"><button class="btn" id="stSave2">保存</button></div>
   </div>
   <div class="card">
@@ -919,6 +947,8 @@ function pageSet_bind(){
     S.settings.perDay=Math.max(1,Math.min(30,parseInt(document.getElementById('stN').value)||15));
     S.settings.mode=document.getElementById('stMode').value;
     S.settings.rewriteN=parseInt(document.getElementById('stRn').value)||0;
+    const hp=Math.max(0,Math.min(100,parseInt(document.getElementById('stHuman').value)||0));
+    S.settings.humanRatio=hp/100;
     save(); toast('已保存'); render();
   };
   const t=document.getElementById('stTest'); if(t)t.onclick=async()=>{
@@ -1659,7 +1689,7 @@ async function modelRewriteFail(got,ov){
   const hard=hardBanned().join('、');
   const msgs=[
     {role:'system',content:'你是过审改写编辑，只输出正文。'},
-    {role:'user',content:'下面这篇发布被平台以社区规范为由拦截。请在保留全部机制事实、币种标签、价格注脚的前提下，把带金融产品、借贷、承诺、返佣意味的表述换成中性说法，禁用词：'+hard+'。正文 400-480 字、恰好 3 个 $ 标签、不要标题。\n\n原文：\n'+got.body}
+    {role:'user',content:'下面这篇发布被平台以社区规范为由拦截。请在保留全部机制事实、币种标签、价格注脚的前提下，把带金融产品、借贷、承诺、返佣意味的表述换成中性说法，禁用词：'+hard+'。正文 '+MIN_CHARS+'-'+MAX_CHARS+' 字、恰好 3 个 $ 标签、不要标题。\n\n原文：\n'+got.body}
   ];
   const out=cleanText(await chatRetry(msgs,2000));
   finishFailRewrite(got.title,out,'模型改写');
@@ -1845,26 +1875,28 @@ function coinsOf(it){
   if(arr.length&&it) it.coins=arr.slice(0,3);
   return (it&&it.coins)||[];
 }
-function getRules(){ return '硬规则：正文 400-480 字（含标点）；恰好 3 个 $ 标签，形如 $BTC；每币独立成段，主角币篇幅最大；每段机制 4-6 句，段尾一句价格注脚（现报 价格（近 24 小时 ±x.xx%）），再一句判断；结尾一句可争论的选择题；禁用词：'+hardBanned().join('、')+'；连续多个「跌」字改用回落/走弱/回撤；不要标题，不要解释，只输出正文。'; }
+function getRules(){ return '硬规则：正文 '+MIN_CHARS+'-'+MAX_CHARS+' 字（含标点），目标 '+TARGET_CHARS+' 字；恰好 3 个 $ 标签，形如 $BTC；每币独立成段，主角币篇幅最大；每段机制 4-6 句，段尾一句价格注脚（现报 价格（近 24 小时 ±x.xx%）），再一句判断；结尾一句可争论的选择题；禁用词：'+hardBanned().join('、')+'；连续多个「跌」字改用回落/走弱/回撤；不要标题，不要解释，只输出正文。'; }
 function cleanText(t){
   return String(t).replace(/```[a-zA-Z]*/g,'').replace(/^(标题|正文)\s*[：:].*$/gm,'').trim();
 }
 async function rewrite(a){
   const msgs=[
     {role:'system',content:'你是中文加密行情短文改写手，遵守全部硬规则，只输出正文。'},
-    {role:'user',content:getRules()+'\n\n币种：'+a.coins.join('、')+'\n\n原文：\n'+a.body+'\n\n请改写：事实、数字、结构全部保留，换更老练的口语，不要改币。'}];
+    {role:'user',content:getRules()+(a.human?'\n'+HUMAN_STYLE:'')+'\n\n币种：'+a.coins.join('、')+'\n\n原文：\n'+a.body+'\n\n请改写：事实、数字、结构全部保留，换更老练的口语，不要改币。'}];
   let out=cleanText(await chatRetry(msgs,1800));
   let c=checkArticle(Object.assign({},a,{body:out}));
   if(!c.all){
     const e=[]; if(!c.charOK)e.push('字数'+c.chars); if(!c.dollarOK)e.push('$个数'+c.dollar);
     if(!c.banOK)e.push('踩了'+c.ban.join('、')); if(!c.footOK)e.push('价格注脚'+c.foot+'处'); if(!c.qOK)e.push('结尾没问句');
-    msgs.push({role:'assistant',content:out},{role:'user',content:'这版问题：'+e.join('；')+'。请重写，只输出正文，400-480 字，恰好 3 个 $。'});
+    msgs.push({role:'assistant',content:out},{role:'user',content:'这版问题：'+e.join('；')+'。请重写，只输出正文，'+MIN_CHARS+'-'+MAX_CHARS+' 字，恰好 3 个 $。'});
     out=cleanText(await chatRetry(msgs,1800));
   }
   return out;
 }
 const CAT2TAG={A:['安全'],B:['成本','供应','收益'],C:['结构']};
 const STYLE='写法：素材只是给你理解机制用的，绝不照抄原句，必须用自己的话重述、自己组织句式；口语、老练的盘手腔，可用「说白了」「问题是」「关键在于」这类过渡，但别每段都用同一个；机制讲透 4-6 句，不喊单、不预测涨跌、不给投资建议；不写标题、不写解释、不用 markdown、不用列表、不用小标题。';
+/* 降 AI 味写法：只在 A/B 实验里命中「降AI组」的篇目按需注入，原版组不追加 */
+const HUMAN_STYLE='降机器腔要求：长短句交替，连着长句就插一个短句，单句四十字上下，别一逗到底也别全是短句；禁用「首先、其次、最后、综上、综上所述、由此可见、随着……不断发展、具有重要意义」这类模板套话；多用「的、了、会、把、能」让句子有黏连感，别每段同一个句式、别整齐排比，三段不要写成一个模子。';
 function coinOf(s){return D.coins.find(c=>c.s===s)||{s,p:0,ch:0}}
 function sendBlock(s,lead){
   const fs=pfacts(s).slice().sort(()=>Math.random()-0.5);
@@ -1883,17 +1915,17 @@ async function modelWrite(it,prev){
   const usr='选题方向：'+CATN[it.cat]+'（'+(it.cat==='A'?'避坑、资产安全、看完能立刻动手':it.cat==='B'?'钱、成本、供应、收益':'概念、结构、机制辨析')+'）\n'
    +'本篇三个币，第一个是主角，篇幅最大：'+coins.join('、')+'\n\n'
    +'可用机制素材（只用这里的机制与数字，不许编新数字、不许编新项目）：\n'+blocks+'\n\n'
-   +getRules()+'\n'+STYLE+'\n'
+   +getRules()+'\n'+STYLE+(it.human?'\n'+HUMAN_STYLE:'')+'\n'
    +'关键：每个币的 $ 标签只在段尾价格注脚出现一次，机制叙述里不要再打 $；三个币各一段，段间空行；'
    +'注脚格式照抄：$'+coins[0]+' 现报 '+fp(coinOf(coins[0]).p)+'（近 24 小时 '+pct(coinOf(coins[0]).ch)+'）。\n'
-   +'字数硬性 400-480（含标点），目标 450；三段各约 145 字，宁可短一点也别超。只输出正文。';
+   +'字数硬性 '+MIN_CHARS+'-'+MAX_CHARS+'（含标点），目标 '+TARGET_CHARS+'；三段各约 140 字，宁可短一点也别超 '+MAX_CHARS+'。只输出正文。';
   const msgs=[{role:'system',content:sys},{role:'user',content:usr}];
   let out=cleanText(await chatRetry(msgs,2200));
   for(let k=0;k<3;k++){
     const c=checkArticle({body:out,title:it.title,coins},prev);
     if(c.charOK&&c.dollarOK&&c.banOK&&c.dieOK&&c.footOK&&c.qOK) return out;
     const e=[];
-    if(!c.charOK)e.push('现在'+c.chars+'字（'+(c.chars>480?'超出'+(c.chars-480)+'字，删掉这些':'还差'+(400-c.chars)+'字')+'），必须400-480');
+    if(!c.charOK)e.push('现在'+c.chars+'字（'+(c.chars>MAX_CHARS?'超出'+(c.chars-MAX_CHARS)+'字，删掉这些':'还差'+(MIN_CHARS-c.chars)+'字')+'），必须'+MIN_CHARS+'-'+MAX_CHARS);
     if(!c.dollarOK)e.push('$标签现在'+c.dollar+'个，必须恰好3个且都在段尾注脚');
     if(!c.banOK)e.push('用了禁用词'+c.ban.join('、'));
     if(!c.dieOK)e.push('「跌」字太多，换回落/走弱/回撤');
@@ -1903,9 +1935,9 @@ async function modelWrite(it,prev){
     out=cleanText(await chatRetry(msgs,2200));
   }
   /* 仍超字数就做一次纯删减，改坏了就保留上一版 */
-  if(chars(out)>480){
+  if(chars(out)>MAX_CHARS){
     try{
-      const m2=msgs.concat([{role:'assistant',content:out},{role:'user',content:'现在 '+chars(out)+' 字，超出 '+(chars(out)-480)+' 字。删到 465 字以内：只删多余修饰和重复表述，不改结构、不改数字、三个 $ 和价格注脚必须原样保留、结尾保留问句。只输出正文。'}]);
+      const m2=msgs.concat([{role:'assistant',content:out},{role:'user',content:'现在 '+chars(out)+' 字，超出 '+(chars(out)-MAX_CHARS)+' 字。删到 '+TRIM_TO+' 字以内：只删多余修饰和重复表述，不改结构、不改数字、三个 $ 和价格注脚必须原样保留、结尾保留问句。只输出正文。'}]);
       const t2=cleanText(await chatRetry(m2,2200));
       const c2=checkArticle({body:t2,title:it.title,coins},prev);
       if(c2.charOK&&c2.dollarOK&&c2.footOK&&c2.qOK&&c2.banOK&&c2.dieOK) out=t2;

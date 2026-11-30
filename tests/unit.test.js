@@ -84,7 +84,7 @@ describe('校验 checkArticle', () => {
     const ctx = loadApp();
     const it = ctx.planBatch(1)[0];
     const r = ctx.checkArticle(it);
-    assert.equal(r.chars >= 400 && r.chars <= 480, true);
+    assert.equal(r.chars >= 400 && r.chars <= 450, true);
     assert.equal(r.dollar, 3);
     assert.equal(r.ban.length, 0);
     assert.equal(r.foot >= 3, true);
@@ -117,7 +117,7 @@ describe('校验 checkArticle', () => {
     const long = Object.assign({}, it, { body: it.body + '废话。'.repeat(40) });
     const r = ctx.checkArticle(long);
     assert.equal(r.charOK, false);
-    assert.ok(r.chars > 480);
+    assert.ok(r.chars > 450);
   });
 });
 
