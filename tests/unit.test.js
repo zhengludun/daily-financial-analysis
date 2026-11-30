@@ -201,6 +201,36 @@ describe('截图识别解析', () => {
     assert.equal(got.length, 1);
     assert.equal(got[0].title, '交易所里的余额，算不算你的币');
   });
+
+  it('medianArr 取中位数且不改原数组', () => {
+    assert.equal(ctx.medianArr([3, 1, 2]), 2);
+    assert.equal(ctx.medianArr([10, 20, 30, 40]), 30);
+    const a = [5, 1, 3];
+    ctx.medianArr(a);
+    assert.deepEqual(a, [5, 1, 3]);
+  });
+
+  it('clusterHits 按间距把连续命中聚成簇', () => {
+    const cluster = 150;
+    const cs = ctx.clusterHits([100, 120, 140, 500, 520, 900], cluster);
+    assert.equal(cs.length, 3);
+    assert.equal(JSON.stringify(cs), JSON.stringify([[100, 120, 140], [500, 520], [900]]));
+  });
+
+  it('pruneEquidistant 剔除异常小间距里强度较弱的点', () => {
+    /* 正常间距约 600，第二个点插在 300 处形成小间距，且强度更弱应被剔除 */
+    const pts = [[100, 8], [300, 2], [700, 9], [1300, 7]];
+    const out = ctx.pruneEquidistant(pts);
+    assert.equal(JSON.stringify(out.map(p => p[0])), JSON.stringify([100, 700, 1300]));
+    /* 输入不被修改 */
+    assert.equal(pts.length, 4);
+  });
+
+  it('pruneEquidistant 等距点不被误删', () => {
+    const pts = [[100, 5], [700, 5], [1300, 5]];
+    const out = ctx.pruneEquidistant(pts);
+    assert.equal(out.length, 3);
+  });
 });
 
 describe('截图导入与流量权重', () => {

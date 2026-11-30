@@ -304,19 +304,33 @@ function kwFor(c,cat){
   const arr=KWBYTAG[tag]||WLIB[cat];
   return arr[Math.floor(Math.random()*arr.length)];
 }
+const TITLE_BAN_SIM=0.22;
+/* 硬黑名单判定：候选与任一历史/本批标题相似度达阈值即弃，完全相同必拦 */
+function titleHit(t,used){
+  const list=used||[];
+  for(let i=0;i<list.length;i++){ if(sim(list[i],t)>=TITLE_BAN_SIM) return true; }
+  return false;
+}
 function makeTitle(cat,coins,usedTitles,kw){
-  const c=coins[0], w=kw||WLIB[cat][Math.floor(Math.random()*WLIB[cat].length)];
-  const a=ACTL[w]||'动手';
+  const c=coins[0];
   let best=null,bs=9;
-  for(let i=0;i<70;i++){
+  for(let i=0;i<140;i++){
+    /* 每轮重新随机模板、关键词、动作，把候选空间撑开；传入的 kw 只在首轮使用 */
+    const w=(kw&&i===0)?kw:WLIB[cat][Math.floor(Math.random()*WLIB[cat].length)];
+    const a=ACTL[w]||'动手';
     const p=TITLE_PAT[Math.floor(Math.random()*TITLE_PAT.length)];
-    let t=p.replace(/\{c\}/g,' '+c+' ').replace(/\{w\}/g,w).replace(/\{a\}/g,a)
+    let t=p.replace(/\{c\}/g,' '+c+' ').replace(/\{w\}/g,' '+w+' ').replace(/\{a\}/g,' '+a+' ')
       .replace(/\s+/g,' ').replace(/ ([，。、：；！？])/g,'$1').trim();
-    const mx=usedTitles.reduce((m,x)=>Math.max(m,sim(x,t)),0);
-    if(mx<0.22) return t;
+    const mx=(usedTitles||[]).reduce((m,x)=>Math.max(m,sim(x,t)),0);
+    if(mx<TITLE_BAN_SIM) return t;
     if(mx<bs){bs=mx;best=t;}
   }
-  let t=(best||c+' 的 '+w+'，你算过这笔账吗')+'：这一步最容易被忽略';
+  /* 兜底：140 次都命中时，加递增序号保证物理唯一。这里用精确相等判定（不能再用相似度，
+     否则加后缀仍高相似会无限循环），序号必然能找到一个不存在的，保证退出 */
+  const base=best||(c+' 的 '+(kw||'这笔账')+'，你算过吗');
+  const normSet=new Set((usedTitles||[]).map(x=>norm(x)));
+  let n=2,t=base+'（'+n+'）';
+  while(normSet.has(norm(t))){ n++; t=base+'（'+n+'）'; }
   return t;
 }
 
@@ -1155,6 +1169,58 @@ function blankCuts(){
     return cuts;
   }catch(e){ return []; }
 }
+/* 方案B：以卡片底部「图标行」为结构锚点，纯图像规则确定卡片数量与边界，不依赖模型计数。
+   图标行特征：五个图标在固定比例位置，图标之间的空隙区是纯空白（正文文字连续会占满空隙）。*/
+function medianArr(a){ const s=a.slice().sort((x,y)=>x-y); return s[Math.floor(s.length/2)]; }
+/* 把连续命中的窗口按间距聚成簇：相邻命中小于 cluster 归同一簇 */
+function clusterHits(hits,cluster){
+  const cs=[];
+  hits.forEach(y=>{ if(cs.length&&y-cs[cs.length-1][cs[cs.length-1].length-1]<cluster) cs[cs.length-1].push(y); else cs.push([y]); });
+  return cs;
+}
+/* 等距约束：异常小间距说明一个卡片间距被拆裂，剔除强度较弱的中间点 */
+function pruneEquidistant(pts){
+  pts=pts.map(p=>p.slice());
+  while(pts.length>=3){
+    const gs=[]; for(let i=0;i<pts.length-1;i++) gs.push(pts[i+1][0]-pts[i][0]);
+    const med=medianArr(gs);
+    const small=[]; gs.forEach((gg,i)=>{ if(gg<0.6*med) small.push(i); });
+    if(!small.length) break;
+    const i=small[0], drop=pts[i+1][1]<pts[i][1]?i+1:i; pts.splice(drop,1);
+  }
+  return pts;
+}
+function detectIconRows(){
+  try{
+    const iw=IMP.img.width, ih=IMP.img.height;
+    const cv=document.createElement('canvas'); cv.width=iw; cv.height=ih;
+    const g=cv.getContext('2d'); g.drawImage(IMP.img,0,0);
+    const px=g.getImageData(0,0,iw,ih).data;
+    const samples=[];
+    for(let y=0;y<ih;y+=8) for(let x=0;x<iw;x+=8){ const i=(y*iw+x)*4; samples.push((px[i]+px[i+1]+px[i+2])/3); }
+    const bg=medianArr(samples), darkMode=bg<128;
+    const isFg=i=>{ const v=(px[i]+px[i+1]+px[i+2])/3; return darkMode?(v>bg+40):(v<bg-40); };
+    const GAPS=[[0.26,0.33],[0.44,0.51],[0.62,0.69]];
+    const ANCH=[[0.16,0.26],[0.34,0.44],[0.52,0.62],[0.70,0.80],[0.89,0.98]];
+    const k=iw/1036;
+    const wh=Math.max(20,Math.round(60*k)), step=Math.max(4,Math.round(8*k));
+    const anPx=Math.max(3,Math.round(8*k)), cluster=Math.max(60,Math.round(150*k));
+    const gx=GAPS.map(([a,b])=>[Math.round(a*iw),Math.round(b*iw)]);
+    const ax=ANCH.map(([a,b])=>[Math.round(a*iw),Math.round(b*iw)]);
+    const hits=[];
+    for(let y0=0;y0<ih-wh;y0+=step){
+      let gsum=0;
+      for(let y=y0;y<y0+wh;y++) for(const [x0,x1] of gx) for(let x=x0;x<x1;x++) if(isFg((y*iw+x)*4)) gsum++;
+      let an=0;
+      for(const [x0,x1] of ax){ let c=0; for(let y=y0;y<y0+wh;y++) for(let x=x0;x<x1;x++) if(isFg((y*iw+x)*4)) c++; if(c>=anPx) an++; }
+      if(gsum<15&&an>=4) hits.push(y0+wh/2);
+    }
+    const cs=clusterHits(hits,cluster);
+    let pts=cs.map(c=>[Math.round(c.reduce((a,b)=>a+b,0)/c.length),c.length]);
+    pts=pruneEquidistant(pts);
+    return pts.map(p=>p[0]);
+  }catch(e){ return []; }
+}
 /* 多段读数合并：段首/段尾卡片可能被切（edge），优先取段内中间位置的读数，再按众数决定 */
 function mergeReads(agg){
   const pick=arr=>{
@@ -1172,21 +1238,70 @@ async function ocrByModel(){
   const iw=IMP.img.width, ih=IMP.img.height;
   const scale=Math.min(1,1200/iw);
   const W=Math.round(iw*scale), H=Math.round(ih*scale);
-  /* 优先在卡片空白带切；找不到空白带就按 2200px 硬切 */
+  /* 方案B：图标行结构锚定确定卡片边界；检测不到再退回旧的空白带/硬切逻辑 */
+  const iconRaw=detectIconRows();
+  if(!iconRaw.length) return ocrByModelLegacy(W,H,scale);
+  const iconY=iconRaw.map(c=>Math.round(c*scale));
+  const m=iconY.length, pad=Math.round(40*scale);
+  /* 每张卡片上下边界：图标行下方为底，上一图标行下方为顶 */
+  const cards=iconY.map((y,i)=>{
+    const top=i===0?0:iconY[i-1]+pad;
+    const bot=(i===m-1)?H:y+pad;
+    return {top,bot,iconY:y};
+  });
+  /* 聚段：段内卡片完整，段高控制在约 2400 内 */
+  const segs=[]; let start=0;
+  for(let i=0;i<m;i++){
+    if(cards[i].bot-cards[start].top>2400&&i>start){ segs.push([start,i-1]); start=i; }
+  }
+  segs.push([start,m-1]);
+  const cutAbs=(y,hh)=>{
+    const cv=document.createElement('canvas'); cv.width=W; cv.height=hh;
+    const g=cv.getContext('2d');
+    g.drawImage(IMP.img,0,Math.round(y/scale),iw,Math.round(hh/scale),0,0,W,hh);
+    return cv;
+  };
+  /* 逐段并发，按卡片序号对齐、不做标题合并 -> 同名文章各自独立 */
+  const reads=new Array(m).fill(null); const conflicts=[];
+  await Promise.all(segs.map(async ([a,b],si)=>{
+    const y=cards[a].top, hh=cards[b].bot-y, nSeg=b-a+1;
+    let got=[];
+    try{ got=await visionChat(cutAbs(y,hh),
+      segs.length>1?('这是长截图第 '+(si+1)+' / '+segs.length+' 段，含 '+nSeg+' 张完整卡片，按从上到下顺序输出。'):''); }
+    catch(e){ logev('读图段失败',{seg:si+1,msg:String((e&&e.message)||e).slice(0,90)}); got=[]; }
+    if(got.length!==nSeg){ conflicts.push(si+1); logev('段条目数不符',{seg:si+1,want:nSeg,got:got.length}); }
+    for(let k=0;k<nSeg;k++) reads[a+k]=got[k]||null;
+  }));
+  /* 交叉补读：流量缺失或为 0 的卡片，单独裁图标行窄带再读一次，不直接认 0 */
+  for(let i=0;i<m;i++){
+    const cur=reads[i];
+    if(cur&&cur.views>0) continue;
+    const y0=Math.max(0,cards[i].iconY-Math.round(55*scale));
+    const y1=Math.min(H,cards[i].iconY+Math.round(50*scale));
+    try{
+      const g2=await visionChat(cutAbs(y0,y1-y0),'这是单张卡片底部图标行，只读条形图标后的流量数字，看不到写 null。');
+      const v=g2.map(x=>x.views).find(x=>x!=null&&x>0);
+      if(v) reads[i]=Object.assign({},cur||{title:''},{title:cur?cur.title:'',views:v});
+    }catch(e){}
+  }
+  if(conflicts.length) logev('交叉校验冲突段',{segs:conflicts.join(',')});
+  return reads.filter(Boolean).map(x=>({title:x.title,views:(x.views==null?0:x.views)})).slice(0,40);
+}
+/* 旧逻辑保留为兜底：图标行检测失败时使用 */
+async function ocrByModelLegacy(W,H,scale){
+  const iw=IMP.img.width;
   const cuts=blankCuts().map(c=>Math.round(c*scale));
-  /* 空白带数量够（至少能把图切成几段）就按卡片切；否则走重叠兜底 */
   const minCuts=Math.max(1,Math.floor(H/2400));
   const plan=[];
   if(cuts.length>=minCuts){
     let cur=0;
     while(cur<H-80){
       let next=H;
-      for(const c of cuts){ if(c>cur+800 && c<=cur+2600) next=c; }
+      for(const c of cuts){ if(c>cur+800&&c<=cur+2600) next=c; }
       if(H-next<300) next=H;
       plan.push([cur,next-cur]); cur=next;
     }
   }else{
-    /* 段高 2200、步长 1400（重叠 800），任何卡片都完整落在至少一段里 */
     let cur=0;
     while(cur<H-80){
       let next=Math.min(H,cur+1400);
@@ -1204,12 +1319,11 @@ async function ocrByModel(){
   const n=plan.length, parts=[], CONC=4;
   for(let k=0;k<n;k+=CONC){
     const grp=plan.slice(k,k+CONC).map((p,i)=>
-      visionChat(cut(p), n>1?('这是长截图的第 '+(k+i+1)+' / '+n+' 段。'):'')
+      visionChat(cut(p),n>1?('这是长截图的第 '+(k+i+1)+' / '+n+' 段。'):'')
         .then(got=>got.map((x,idx)=>({...x,edge:idx===0||idx===got.length-1})))
         .catch(e=>{ logev('读图段失败',{seg:k+i+1,msg:String((e&&e.message)||e).slice(0,90)}); return []; }));
     (await Promise.all(grp)).forEach(g=>parts.push(g));
   }
-  /* 合并：段首/段尾的卡片可能被切（edge），优先取「段内中间位置」的读数，再按众数决定 */
   const agg=new Map();
   parts.forEach(list=>list.forEach(x=>{
     const k=norm(x.title); if(!k) return;
@@ -1638,7 +1752,15 @@ async function refineOne(it,btn){
     const items=(S.batch&&S.batch.items)||[];
     const prev=items[items.indexOf(it)-1];
     const nb=await modelWrite(it,prev);
-    if(nb&&chars(nb)>300){it.body=nb;it.mk='model';it.status='done';save();render();toast('已用模型重写')}
+    if(nb&&chars(nb)>300){
+      it.body=nb;
+      /* 重写同步换标题：旧标题塞进黑名单，新标题避开历史库与本批其他篇 */
+      const oldTitle=it.title;
+      const used=S.titles.concat(items.filter(x=>x!==it).map(x=>x.title));
+      used.push(oldTitle);
+      it.title=makeTitle(it.cat,it.coins,used);
+      it.mk='model';it.status='done';save();render();toast('已重写并换新标题')
+    }
     else toast('返回太短，保留原稿');
   }
   catch(e){toast('失败：'+e.message)}
