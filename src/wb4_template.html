@@ -103,6 +103,40 @@ const BANNED=D.banned;
 const KINDS={m:'机制',p:'参数',g:'后果',a:'动作'};
 const CATN={A:'避坑·可操作',B:'钱·成本',C:'概念·结构'};
 const POOL=D.coins.filter(c=>!D.skip.includes(c.s));
+/* ============ 风险词权重模型（橙色条强信号 + 低流量弱信号） ============ */
+const RISK_FAIL=10, RISK_LOW=1, RISK_SOFT=4, RISK_HARD=8, LOW_RATIO=0.3;
+/* 通用词白名单：即使被橙色条统计，也只封顶在软风险，不进硬禁，防误伤 */
+const RISK_WHITE=['价格','手续费','节点','网络','代币','程序','收入','交易','成本','行情','地址','机制','结构','账号','平台','链上','费用','需求','报酬','任务','算力','渲染','系统','数据','时间','市场','品种','深度','滑点','档位','基金','订单','挂单','吃单','持仓','钱包','私钥','密钥'];
+/* 自动替换映射：确定性替换，不耗 token，长词先替换避免被短词覆盖 */
+const RISK_REPLACE=[['清算线','强平线'],['清算','强平'],['抵押','质押'],['返佣','奖励'],['回购','收回'],['借贷','持仓']];
+function applyRiskReplace(t){
+  let s=String(t);
+  RISK_REPLACE.forEach(([a,b])=>{ s=s.split(a).join(b); });
+  return s;
+}
+function riskLevelOf(s){ return s>=RISK_HARD?2:(s>=RISK_SOFT?1:0); }
+function isWhite(w){ return (S.riskWhite||[]).includes(w); }
+/* 给一个词加 delta 分并重算等级；白名单词封顶在软风险 */
+function bumpRisk(word,delta,failN,lowN){
+  word=String(word);
+  const cur=S.risk[word]||{s:0,fail:0,low:0,lv:0};
+  cur.s=Math.max(0,cur.s+delta);
+  if(failN) cur.fail=(cur.fail||0)+failN;
+  if(lowN) cur.low=(cur.low||0)+lowN;
+  cur.lv=riskLevelOf(cur.s);
+  if(isWhite(word)&&cur.lv>1) cur.lv=1;
+  S.risk[word]=cur; return cur;
+}
+/* 橙色条：命中词直接 +10、fail+1（新词由此入库） */
+function bumpFromFail(words){ (words||[]).forEach(w=>bumpRisk(w,RISK_FAIL,1,0)); }
+/* 低流量：只给已在候选表的词 +1，不自动扩新词 */
+function bumpFromLow(words){ (words||[]).forEach(w=>{ if(S.risk[w]) bumpRisk(w,RISK_LOW,0,1); }); }
+/* 高流量抵消：出现一次 −1，最低 0 */
+function offsetFromHigh(words){ (words||[]).forEach(w=>{ if(S.risk[w]) bumpRisk(w,-RISK_LOW,0,0); }); }
+/* 低流量判定：不到篇均的 LOW_RATIO */
+function isLowTraffic(v,avg){ return avg>0&&Number(v)<avg*LOW_RATIO; }
+function hardBanned(){ return Object.keys(S.risk).filter(w=>S.risk[w].lv===2); }
+function softBanned(){ return Object.keys(S.risk).filter(w=>S.risk[w].lv===1); }
 let S=load();
 let OCRW=null;
 
@@ -119,6 +153,10 @@ function load(){
   if(s.settings.mode!=='local') s.settings.mode='all';
   s.titles=s.titles||[]; s.posts=s.posts||[]; s.corpus=s.corpus||[];
   if(!s.sent||typeof s.sent!=='object') s.sent={d:'',n:0};
+  s.risk=s.risk||{};
+  s.riskWhite=Array.isArray(s.riskWhite)&&s.riskWhite.length?s.riskWhite:RISK_WHITE.slice();
+  /* 静态硬禁词同步进风险表，保证老的 BANNED 仍是硬禁级 */
+  BANNED.forEach(w=>{ if(!s.risk[w]) s.risk[w]={s:RISK_HARD,fail:0,low:0,lv:2}; });
   return s;
 }
 function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){toast('存储满了')}}
@@ -411,7 +449,8 @@ function checkArticle(a,prev){
   const body=a.body||'';
   const c=chars(body);
   const ds=(body.match(/\$[A-Za-z0-9]+/g)||[]);
-  const ban=BANNED.filter(w=>body.includes(w));
+  const ban=hardBanned().filter(w=>body.includes(w));
+  const soft=softBanned().filter(w=>body.includes(w));
   const dieRaw=(body.match(/跌/g)||[]).length;
   const die=dieRaw-(body.match(/涨跌幅/g)||[]).length-(body.match(/跌幅/g)||[]).length;
   const foot=(body.match(/报\s*[0-9]/g)||[]).length;
@@ -422,7 +461,7 @@ function checkArticle(a,prev){
   const tsim=S.titles.some(t=>sim(t,a.title)>=0.25);
   return {
     chars:c,charOK:c>=400&&c<=480,dollar:ds.length,dollarOK:ds.length===3,
-    ban,banOK:ban.length===0,die,dieOK:die<=1,
+    ban,banOK:ban.length===0,soft,die,dieOK:die<=1,
     foot,footOK:foot>=3,qOK:q,over,overOK:over.length===0,ov,ovOK:ov<=2,tsim,
     all:[c>=400&&c<=480,ds.length===3,ban.length===0,die<=1,foot>=3,q,over.length===0,ov<=2,!tsim].every(Boolean)
   };
@@ -837,7 +876,24 @@ function pageSet(){
     <input type="file" id="stFile" accept="application/json" hidden>
     <div class="row" style="margin-top:8px"><button class="btn btn3" id="stClear">清空本机数据</button></div>
     <div class="note" style="margin-top:8px">数据只在这台设备的浏览器里，换设备用备份文件搬。币池 ${POOL.length} 个自动轮换，OKB / RE 不进自动池。</div>
+  </div>
+  <div class="card">
+    <div class="h"><div class="t"><span class="dot"></span>风险词权重（自动学习）</div><div class="xs mut">${Object.keys(S.risk).length} 词</div></div>
+    <div id="riskList">${renderRiskList()}</div>
+    <div class="row" style="margin-top:10px"><input id="riskAdd" placeholder="手动加词"><button class="btn btn2" id="riskAddBtn" style="flex:0 0 110px">加为硬禁</button></div>
+    <div class="row" style="margin-top:8px"><button class="btn btn3" id="riskReset">重置为默认硬禁词</button></div>
+    <div class="tip">橙色条一次 +10 直接硬禁，低流量 +1 累积；通用词只到建议替换。手动改分立即生效，写稿禁用词随之更新。</div>
   </div>`;
+}
+function renderRiskList(){
+  const words=Object.keys(S.risk).sort((a,b)=>S.risk[b].s-S.risk[a].s);
+  if(!words.length) return '<div class="note">暂无风险词。</div>';
+  return words.map(w=>{
+    const e=S.risk[w];
+    return '<div style="display:flex;align-items:center;gap:6px;padding:5px 0;border-bottom:1px solid #222">'
+      +'<span style="flex:1">'+esc(w)+'</span><span class="'+(e.lv===2?'red':e.lv===1?'mut':'')+'" style="flex:0 0 96px">'+LVNAME[e.lv]+'·'+e.s+'</span>'
+      +'<button class="mini" data-rk="down" data-w="'+esc(w)+'">降一级</button><button class="mini" data-rk="del" data-w="'+esc(w)+'">删</button></div>';
+  }).join('');
 }
 /* 备份文件校验与还原：导入、自检、外部脚本共用同一套规则 */
 function checkBackup(o){
@@ -924,6 +980,32 @@ function pageSet_bind(){
     S.settings.model=document.getElementById('stModel').value.trim()||'deepseek-chat';
     save();
   }
+  /* 风险词管理：列表按钮事件委托 + 手动加词 + 重置 */
+  const rl=document.getElementById('riskList');
+  if(rl) rl.onclick=e=>{
+    const b=e.target.closest('button[data-rk]'); if(!b)return;
+    const w=b.dataset.w, cur=S.risk[w]; if(!cur)return;
+    if(b.dataset.rk==='del'){ delete S.risk[w]; }
+    else if(b.dataset.rk==='down'){
+      cur.s=Math.max(0,cur.s-RISK_SOFT);
+      cur.lv=riskLevelOf(cur.s);
+    }
+    save(); rl.innerHTML=renderRiskList();
+  };
+  const ra=document.getElementById('riskAddBtn');
+  if(ra) ra.onclick=()=>{
+    const inp=document.getElementById('riskAdd');
+    const w=String(inp.value||'').trim();
+    if(!w)return toast('先填要加的词');
+    S.risk[w]={s:RISK_HARD,fail:0,low:0,lv:isWhite(w)?1:2};
+    save(); inp.value=''; if(rl)rl.innerHTML=renderRiskList(); toast('已加：'+w);
+  };
+  const rr=document.getElementById('riskReset');
+  if(rr) rr.onclick=()=>{
+    if(!confirm('重置风险词表？手动加的词和学习记录都会清掉'))return;
+    S.risk={}; BANNED.forEach(w=>{ S.risk[w]={s:RISK_HARD,fail:0,low:0,lv:2}; });
+    save(); if(rl)rl.innerHTML=renderRiskList(); toast('已重置');
+  };
 }
 
 /* ===== 导入截图 ===== */
@@ -1190,6 +1272,68 @@ function pruneEquidistant(pts){
   }
   return pts;
 }
+/* 发布失败页检测：顶部高饱和橙色横带（橙色 R 高、G 中、B 低），连续横跨大部分宽度 */
+function detectPublishFail(){
+  try{
+    const iw=IMP.img.width, ih=IMP.img.height;
+    const cv=document.createElement('canvas'); cv.width=iw; cv.height=ih;
+    const g=cv.getContext('2d'); g.drawImage(IMP.img,0,0);
+    const px=g.getImageData(0,0,iw,ih).data;
+    const isO=i=>{ const r=px[i],gg=px[i+1],b=px[i+2]; return r>200&&gg>=100&&gg<=200&&b<90&&(r-b)>120; };
+    const cols=iw/16;
+    let run=0, best=0;
+    for(let y=0;y<ih;y+=2){
+      let c=0;
+      for(let x=0;x<iw;x+=16) if(isO((y*iw+x)*4)) c++;
+      if(c/cols>0.5){ run++; if(run>best)best=run; } else run=0;
+    }
+    /* 连续橙色采样行（步长 2）至少 20 个，即约 40px 高的整宽横幅 */
+    return best>=20;
+  }catch(e){ return false; }
+}
+/* 从模型文本里提取第一个 JSON 对象，兼容代码块与解释文字包裹 */
+function extractJson(t){
+  const txt=String(t||'').replace(/```json|```/gi,'').trim();
+  try{ return JSON.parse(txt); }catch(e){}
+  const m=txt.match(/\{[\s\S]*\}/);
+  if(m){ try{ return JSON.parse(m[0]); }catch(e){} }
+  return null;
+}
+/* 失败页视觉提取：标题、正文、模型判断的高风险词 */
+async function failVision(cv){
+  const b64=shrinkCv(cv,1100).toDataURL('image/jpeg',0.8).split(',')[1];
+  const payload={
+    model:S.settings.model, thinking:{type:'disabled'}, temperature:0, max_tokens:2000,
+    messages:[
+      {role:'system',content:'你是发布失败页提取器，只输出 JSON，不解释。'},
+      {role:'user',content:[
+        {type:'text',text:'这是 OKX 发布失败页截图，顶部有橙色「您的帖子未能发布」横幅。请提取：1) title=文章标题；2) body=正文全文，含 $币种 标签，原样保留；3) risk=正文中可能违反社区规范、带金融产品、借贷、承诺、返佣意味的词，只列词本身、去重，不要列通用词（价格、手续费、节点、网络、代币等）。只输出 JSON {"title":"","body":"","risk":[""]}。'},
+        {type:'image_url',image_url:{url:'data:image/jpeg;base64,'+b64}}
+      ]}
+    ]
+  };
+  const r=await fetch(apiBase()+'/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+S.settings.key},body:JSON.stringify(payload)});
+  if(!r.ok){ let m='HTTP '+r.status; try{ const j=await r.json(); m=(j.error&&(j.error.message||j.error.code))||m; }catch(e){} throw new Error('失败页读图：'+m); }
+  const j=await r.json(); const c=j.choices&&j.choices[0];
+  const o=extractJson((c&&c.message&&c.message.content)||'');
+  if(!o) throw new Error('失败页没按 JSON 返回');
+  return {title:String(o.title||''),body:String(o.body||''),risk:Array.isArray(o.risk)?o.risk.map(String).filter(Boolean):[]};
+}
+/* 处理发布失败页：提取内容、风险词 +10 入库升级，返回诊断结果 */
+async function handlePublishFail(){
+  const iw=IMP.img.width, ih=IMP.img.height;
+  const scale=Math.min(1,1200/iw);
+  const W=Math.round(iw*scale), H=Math.round(ih*scale);
+  const cv=document.createElement('canvas'); cv.width=W; cv.height=H;
+  cv.getContext('2d').drawImage(IMP.img,0,0,W,H);
+  const got=await failVision(cv);
+  /* 模型给的风险词 + 正文里匹配到的已在库词，统一走橙色条强信号 */
+  bumpFromFail(got.risk);
+  const inLib=Object.keys(S.risk).filter(w=>got.body.includes(w));
+  bumpFromFail(inLib.filter(w=>!got.risk.includes(w)));
+  save();
+  return got;
+}
 function detectIconRows(){
   try{
     const iw=IMP.img.width, ih=IMP.img.height;
@@ -1339,6 +1483,15 @@ async function runOCR(ov){
   const t0=Date.now();
   const errs=[];
   try{
+    /* 发布失败页：走橙色条诊断，不切卡片、不写台账 */
+    if(detectPublishFail()){
+      if(res) res.textContent='检测到发布失败横幅，诊断中…';
+      const got=await handlePublishFail();
+      renderFailDiag(ov,got);
+      logev('发布失败诊断',{risk:got.risk.length,title:got.title});
+      if(btn){ btn.disabled=false; btn.textContent='重新诊断'; }
+      return;
+    }
     let rows=[];
     if(S.settings.key){
       if(res) res.textContent='模型读图中…';
@@ -1373,6 +1526,8 @@ async function runOCR(ov){
     const ir=applyImp(rows);
     IMP.ids=(IMP.ids||[]).concat(ir.ids);
     IMP.status=ir.status;
+    /* 低流量弱信号：标题里命中的在库词 +1，高流量篇 −1 抵消（只动已在库词，不扩新词） */
+    applyTrafficWeights(rows);
     save();
     IMP.msg='识别到 '+rows.length+' 行，已写入台账：新增 '+ir.add+' 条、更新 '+ir.up+' 条、回填 '+ir.bind+' 条，用时 '+Math.round((Date.now()-t0)/1000)+' 秒';
     renderImpTable(ov);
@@ -1466,6 +1621,58 @@ function applyImp(rows, replaceIds){
     }
   });
   return {add:add,up:up,bind:bind,ids:ids,status:status};
+}
+/* 低流量弱信号回填：标题命中的在库词，低流量 +1、高流量 −1 */
+function applyTrafficWeights(rows){
+  const vals=S.posts.map(p=>p.v||0).filter(v=>v>0);
+  const avg=vals.length?vals.reduce((a,b)=>a+b,0)/vals.length:0;
+  rows.forEach(r=>{
+    const words=Object.keys(S.risk).filter(w=>r.title&&r.title.includes(w));
+    if(isLowTraffic(r.views,avg)) bumpFromLow(words);
+    else if(Number(r.views)>avg) offsetFromHigh(words);
+  });
+}
+const LVNAME=['观察','建议替换','硬禁'];
+/* 发布失败诊断浮层：展示风险词分级，给自动替换 / 模型改写两个动作 */
+function renderFailDiag(ov,got){
+  const res=ov.querySelector('#ovRes');
+  const words=Object.keys(S.risk).filter(w=>got.body.includes(w)||got.risk.includes(w));
+  const list=words.map(w=>{
+    const e=S.risk[w];
+    return '<div style="display:flex;justify-content:space-between;padding:6px 8px;margin-bottom:4px;background:#1a2127;border-radius:6px"><span>'+esc(w)+'</span><span class="'+(e.lv===2?'red':e.lv===1?'mut':'')+'">'+LVNAME[e.lv]+' · 分'+e.s+' · 拦'+e.fail+'/低'+e.low+'</span></div>';
+  }).join('')||'<div class="note">没识别到具体风险词，可点模型改写让它重写高风险表述。</div>';
+  res.innerHTML='<div class="note" style="margin-bottom:8px">检测到发布失败，以下词已按橙色条强信号入库（通用词只到建议替换）。</div>'
+   +'<div style="font-weight:600;margin-bottom:6px">'+esc(got.title)+'</div>'+list
+   +'<div class="row" style="margin-top:10px"><button class="btn btn2" id="fdAuto">一键自动替换</button><button class="btn" id="fdModel">模型过审改写</button></div>'
+   +'<div id="fdOut" class="note" style="margin-top:8px"></div>';
+  ov.querySelector('#fdAuto').onclick=()=>autoReplaceFail(got);
+  ov.querySelector('#fdModel').onclick=()=>modelRewriteFail(got,ov);
+}
+/* 自动替换：按替换映射做确定性替换，不耗 token，结果放进成稿库 */
+function autoReplaceFail(got){
+  const out=applyRiskReplace(got.body);
+  finishFailRewrite(got.title,out,'自动替换');
+}
+/* 模型过审改写：保留机制与价格注脚，重写高风险表述并满足硬规则 */
+async function modelRewriteFail(got,ov){
+  if(!S.settings.key) return toast('先去设置填 Key');
+  const hard=hardBanned().join('、');
+  const msgs=[
+    {role:'system',content:'你是过审改写编辑，只输出正文。'},
+    {role:'user',content:'下面这篇发布被平台以社区规范为由拦截。请在保留全部机制事实、币种标签、价格注脚的前提下，把带金融产品、借贷、承诺、返佣意味的表述换成中性说法，禁用词：'+hard+'。正文 400-480 字、恰好 3 个 $ 标签、不要标题。\n\n原文：\n'+got.body}
+  ];
+  const out=cleanText(await chatRetry(msgs,2000));
+  finishFailRewrite(got.title,out,'模型改写');
+}
+/* 改写收尾：进成稿库、标记过审修复版，不写台账，并在浮层给出可复制文本 */
+function finishFailRewrite(title,body,how){
+  if(!body||chars(body)<300) return toast('返回太短，保留原稿');
+  const rec={id:'c'+Date.now().toString(36),title:title,body:body,coins:coinsOf({body}),mk:'model',fix:'过审修复·'+how,ts:Date.now()};
+  S.corpus.unshift(rec); save(); render();
+  const ov=document.getElementById('ov');
+  const out=ov&&ov.querySelector('#fdOut');
+  if(out){ out.innerHTML='<div class="note" style="margin-bottom:6px">已放进成稿库（过审修复版，不进台账），可直接复制重发：</div><textarea style="width:100%;min-height:180px">'+esc(body)+'</textarea>'; }
+  toast(how+'完成，已进成稿库');
 }
 function renderImpTable(ov){
   const res=ov.querySelector('#ovRes');
@@ -1638,14 +1845,14 @@ function coinsOf(it){
   if(arr.length&&it) it.coins=arr.slice(0,3);
   return (it&&it.coins)||[];
 }
-const RULES='硬规则：正文 400-480 字（含标点）；恰好 3 个 $ 标签，形如 $BTC；每币独立成段，主角币篇幅最大；每段机制 4-6 句，段尾一句价格注脚（现报 价格（近 24 小时 ±x.xx%）），再一句判断；结尾一句可争论的选择题；禁用词：'+BANNED.join('、')+'；连续多个「跌」字改用回落/走弱/回撤；不要标题，不要解释，只输出正文。';
+function getRules(){ return '硬规则：正文 400-480 字（含标点）；恰好 3 个 $ 标签，形如 $BTC；每币独立成段，主角币篇幅最大；每段机制 4-6 句，段尾一句价格注脚（现报 价格（近 24 小时 ±x.xx%）），再一句判断；结尾一句可争论的选择题；禁用词：'+hardBanned().join('、')+'；连续多个「跌」字改用回落/走弱/回撤；不要标题，不要解释，只输出正文。'; }
 function cleanText(t){
   return String(t).replace(/```[a-zA-Z]*/g,'').replace(/^(标题|正文)\s*[：:].*$/gm,'').trim();
 }
 async function rewrite(a){
   const msgs=[
     {role:'system',content:'你是中文加密行情短文改写手，遵守全部硬规则，只输出正文。'},
-    {role:'user',content:RULES+'\n\n币种：'+a.coins.join('、')+'\n\n原文：\n'+a.body+'\n\n请改写：事实、数字、结构全部保留，换更老练的口语，不要改币。'}];
+    {role:'user',content:getRules()+'\n\n币种：'+a.coins.join('、')+'\n\n原文：\n'+a.body+'\n\n请改写：事实、数字、结构全部保留，换更老练的口语，不要改币。'}];
   let out=cleanText(await chatRetry(msgs,1800));
   let c=checkArticle(Object.assign({},a,{body:out}));
   if(!c.all){
@@ -1676,7 +1883,7 @@ async function modelWrite(it,prev){
   const usr='选题方向：'+CATN[it.cat]+'（'+(it.cat==='A'?'避坑、资产安全、看完能立刻动手':it.cat==='B'?'钱、成本、供应、收益':'概念、结构、机制辨析')+'）\n'
    +'本篇三个币，第一个是主角，篇幅最大：'+coins.join('、')+'\n\n'
    +'可用机制素材（只用这里的机制与数字，不许编新数字、不许编新项目）：\n'+blocks+'\n\n'
-   +RULES+'\n'+STYLE+'\n'
+   +getRules()+'\n'+STYLE+'\n'
    +'关键：每个币的 $ 标签只在段尾价格注脚出现一次，机制叙述里不要再打 $；三个币各一段，段间空行；'
    +'注脚格式照抄：$'+coins[0]+' 现报 '+fp(coinOf(coins[0]).p)+'（近 24 小时 '+pct(coinOf(coins[0]).ch)+'）。\n'
    +'字数硬性 400-480（含标点），目标 450；三段各约 145 字，宁可短一点也别超。只输出正文。';
@@ -1828,7 +2035,7 @@ function download(name,txt){
   setTimeout(()=>URL.revokeObjectURL(a.href),1500);
 }
 function loadDefaults(){
-  return {posts:JSON.parse(JSON.stringify(D.posts)),titles:D.titles.slice(),settings:Object.assign({},D.settings),batch:null,pending:[],extraFacts:[],corpus:[],sent:{d:'',n:0},ui:{view:'dash'}};
+  return {posts:JSON.parse(JSON.stringify(D.posts)),titles:D.titles.slice(),settings:Object.assign({},D.settings),batch:null,pending:[],extraFacts:[],corpus:[],sent:{d:'',n:0},risk:{},riskWhite:RISK_WHITE.slice(),ui:{view:'dash'}};
 }
 
 function render(){
