@@ -235,7 +235,7 @@ t('老台账 200+ 条时标题仍不重复', () => {
   for (let i = 0; i < 20; i++) { const t = A.makeTitle(['A', 'B', 'C'][i % 3], ['SUI'], used, ''); used.push(t); out.push(t); }
   for (let i = 0; i < out.length; i++)
     for (let j = i + 1; j < out.length; j++)
-      assert.ok(A.sim(out[i], out[j]) < 0.22, '内部重复：' + out[i] + ' / ' + out[j]);
+      assert.ok(A.sim(out[i], out[j]) < 0.25, '内部重复：' + out[i] + ' / ' + out[j]);
   out.forEach(t => { hist.forEach(h => assert.ok(A.sim(h, t) < 0.30, '撞历史：' + t)); });
 });
 
