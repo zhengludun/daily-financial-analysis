@@ -3,3 +3,5 @@
 set -e
 cd "$(dirname "$0")"
 node --test unit.test.js api.test.js risk.test.js ab.test.js title.test.js android-bridge.test.js version.test.js
+# 风险词分级 + 正文句式退避（自定义 runner，不走 node --test）
+node content.test.js

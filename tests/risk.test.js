@@ -27,10 +27,15 @@ describe('风险词权重模型', () => {
     assert.ok(A.hardBanned().includes('抵押'));
   });
 
-  it('bumpFromFail 批量入库，每个词都到硬禁', () => {
-    A.bumpFromFail(['清算线', '返佣', '回购']);
-    ['清算线', '返佣', '回购'].forEach(w => {
-      assert.equal(A.S.risk[w].lv, 2);
+  it('bumpFromFail 批量入库，高危词到硬禁、普通词只到软', () => {
+    A.bumpFromFail(['清算线', '返佣', '回购', '限额', '执行任务']);
+    // 清算线会被清洗成高危语素「清算」
+    ['清算', '返佣', '回购'].forEach(w => {
+      assert.equal(A.S.risk[w].lv, 2, w + ' 应硬禁');
+      assert.equal(A.S.risk[w].fail, 1);
+    });
+    ['限额', '执行任务'].forEach(w => {
+      assert.equal(A.S.risk[w].lv, 1, w + ' 首次只到建议替换');
       assert.equal(A.S.risk[w].fail, 1);
     });
   });

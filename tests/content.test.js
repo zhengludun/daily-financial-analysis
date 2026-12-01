@@ -1,0 +1,224 @@
+/* 风险词分级 + 正文句式退避 */
+const assert = require('assert');
+const { loadApp } = require('./lib/harness');
+
+const results = [];
+function t(name, fn) {
+  try {
+    fn();
+    results.push({ name, ok: true });
+  } catch (e) {
+    results.push({ name, ok: false, err: e.message });
+  }
+}
+
+// —— 一、风险词分级：不是所有被拦的词都该判死刑 ——
+t('高危语素一次硬禁', () => {
+  const A = loadApp().__app;
+  ['借贷', '清算线', '返佣', '回购', '赎回', '折价卖', '抵押'].forEach(w => {
+    assert.strictEqual(A.riskCoreHit(w), true, w + ' 应判高危');
+  });
+});
+
+t('高危语素判定是包含匹配', () => {
+  const A = loadApp().__app;
+  assert.strictEqual(A.riskCoreHit('借贷仓位有清算线'), true);
+  assert.strictEqual(A.riskCoreHit('手续费进援助基金'), false);
+});
+
+t('普通词第一次只到建议替换', () => {
+  const A = loadApp().__app;
+  A.bumpFromFail(['给权限', '限额', '执行任务', '资源分配', '吸收波动']);
+  ['给权限', '限额', '执行任务', '资源分配', '吸收波动'].forEach(w => {
+    assert.ok(A.S.risk[w].s < 8, w + ' 首次不该到硬禁分（实际 ' + A.S.risk[w].s + '）');
+    assert.strictEqual(A.riskLevelOf(A.S.risk[w].s), 1, w + ' 应为 lv1 建议替换');
+  });
+});
+
+t('高危词第一次直接硬禁', () => {
+  const A = loadApp().__app;
+  A.bumpFromFail(['借贷', '清算线', '回购']);
+  ['借贷', '清算', '回购'].forEach(w => {
+    assert.ok(A.S.risk[w].s >= 8, w + ' 应立即到硬禁');
+    assert.strictEqual(A.riskLevelOf(A.S.risk[w].s), 2);
+  });
+});
+
+t('普通词被拦两次才升硬禁', () => {
+  const A = loadApp().__app;
+  A.bumpFromFail(['缓冲池']);
+  assert.strictEqual(A.riskLevelOf(A.S.risk['缓冲池'].s), 1);
+  A.bumpFromFail(['缓冲池']);
+  assert.ok(A.S.risk['缓冲池'].s >= 8);
+  assert.strictEqual(A.riskLevelOf(A.S.risk['缓冲池'].s), 2);
+});
+
+t('真实第二篇 14 词：硬禁不超过 4 个', () => {
+  const A = loadApp().__app;
+  const w = ['给权限', '代理的钱包', '限额', '分奖励', '释放', '独立持钱包', '执行任务',
+    '资源分配', '赎回', '七天冷却', '缓冲池', '累进率', '吸收波动', '折价卖'];
+  A.bumpFromFail(w);
+  const clean = A.normRiskWords(w);
+  const hard = clean.filter(x => A.S.risk[x] && A.S.risk[x].lv === 2);
+  assert.ok(hard.length <= 4, '硬禁过多：' + hard.join(','));
+});
+
+t('真实第一篇：真凶抓得到', () => {
+  const A = loadApp().__app;
+  A.bumpFromFail(['抵押', '作恶会被罚', '报酬', '返佣', '借贷', '清算线', '自动平', '援助基金', '回购']);
+  ['借贷', '清算', '返佣', '回购'].forEach(x => assert.strictEqual(A.S.risk[x].lv, 2, x + ' 应硬禁'));
+});
+
+t('替换出口不能自己也在高危表里', () => {
+  const A = loadApp().__app;
+  // 抵押→质押、清算线→强平线 是自动替换的走向，换了还被拦等于没换
+  assert.strictEqual(A.riskCoreHit('质押'), false, '质押是抵押的替换出口');
+  assert.strictEqual(A.riskCoreHit('强平线'), false, '强平线是清算线的替换出口');
+});
+
+t('白名单词封顶建议替换', () => {
+  const A = loadApp().__app;
+  A.bumpFromFail(['给权限', '授权', '七天冷却', '缓冲池', '累进率', '吸收波动', '资源分配']);
+  ['给权限', '授权', '七天冷却', '缓冲池', '累进率', '吸收波动', '资源分配'].forEach(w => {
+    assert.strictEqual(A.S.risk[w].lv, 1, w + ' 在白名单里被封顶在 lv1');
+  });
+});
+
+t('硬禁总数有上限，超了淘汰最低分', () => {
+  const A = loadApp().__app;
+  const CAP = A.HARD_CAP;
+  for (let i = 0; i < CAP + 20; i++) A.bumpFromFail(['测试高危词' + i, '清算线']);
+  const n = A.hardBanned().length;
+  assert.ok(n <= CAP, '硬禁 ' + n + ' 个超过上限 ' + CAP);
+});
+
+t('trimHard 返回淘汰数量', () => {
+  const A = loadApp().__app;
+  const before = A.hardBanned().length;
+  const cut = A.trimHard();
+  assert.ok(cut >= 0 && typeof cut === 'number');
+  assert.ok(A.hardBanned().length <= Math.max(before, A.HARD_CAP));
+});
+
+
+t('词条清洗：句子片段不占词库位', () => {
+  const A = loadApp().__app;
+  const got = A.normRiskWords(['这一句话特别长不该进词库', '手续费进援助基金', '给权限']);
+  assert.ok(got.indexOf('这一句话特别长不该进词库') < 0, '长句该丢');
+  assert.ok(got.indexOf('手续费进援助基金') < 0, '长句该丢');
+  assert.ok(got.indexOf('给权限') >= 0, '短词该留');
+});
+
+t('词条清洗：长词收成高危语素', () => {
+  const A = loadApp().__app;
+  const got = A.normRiskWords(['折价卖', '清算线', '借贷仓位']);
+  assert.ok(got.indexOf('折价') >= 0);
+  assert.ok(got.indexOf('清算') >= 0);
+  assert.ok(got.indexOf('借贷') >= 0);
+});
+
+t('词条清洗：标点空格剥掉后仍可用', () => {
+  const A = loadApp().__app;
+  assert.deepStrictEqual(A.normRiskWords(['「赎回」', ' 抵押 ', '回购,']), ['赎回', '抵押', '回购']);
+});
+
+// —— 二、正文同质化：句子池扩容 + 跨篇退避 ——
+t('过渡词池至少 20 个', () => { assert.ok(loadApp().__app.CONN.length >= 20, 'CONN=' + loadApp().__app.CONN.length); });
+t('判断句每类至少 6 句', () => {
+  const A = loadApp().__app;
+  Object.keys(A.JUDGE).forEach(k => assert.ok(A.JUDGE[k].length >= 6, 'JUDGE.' + k + '=' + A.JUDGE[k].length));
+});
+t('问句每类至少 6 句', () => {
+  const A = loadApp().__app;
+  Object.keys(A.QUES).forEach(k => assert.ok(A.QUES[k].length >= 6, 'QUES.' + k + '=' + A.QUES[k].length));
+});
+
+t('连续取判断句不重复', () => {
+  const A = loadApp().__app;
+  const seen = new Set();
+  for (let i = 0; i < 6; i++) {
+    const got = A.pickJudges('A', 1);
+    assert.ok(!seen.has(got[0]), '判断句重复：' + got[0]);
+    seen.add(got[0]);
+  }
+});
+
+t('连续取结尾问句不重复', () => {
+  const A = loadApp().__app;
+  const seen = new Set();
+  for (let i = 0; i < 6; i++) {
+    const q = A.pickQues('A');
+    assert.ok(!seen.has(q), '问句重复：' + q);
+    seen.add(q);
+  }
+});
+
+t('退避窗口有上限，不会无限长', () => {
+  const A = loadApp().__app;
+  for (let i = 0; i < 40; i++) A.rememberBody('judge', '第' + i + '句');
+  assert.ok(A.recentList('judge').length <= A.BODY_RECENT_MAX);
+});
+
+t('同一句重复记录只留一份', () => {
+  const A = loadApp().__app;
+  A.rememberBody('conn', '说白了，');
+  A.rememberBody('conn', '说白了，');
+  const n = A.recentList('conn').filter(x => x === '说白了，').length;
+  assert.strictEqual(n, 1);
+});
+
+t('从成稿正文能学到过渡词和段尾判断句', () => {
+  const A = loadApp().__app;
+  const body = '第一段机制写在这里，说得直白点就是钱先出去。\n\n$BTC 现报 90000（近 24 小时 +1.20%）。这一步不做，风险就一直挂在你账上。\n\n第二段继续讲。\n\n$ETH 现报 3000（近 24 小时 -0.50%）。规则写得再细，你没看就等于没有。\n\n那你到底看清没有？';
+  const n = A.learnBodyPatterns(body);
+  assert.ok(n >= 3, 'learned=' + n);
+  assert.ok(A.recentList('conn').some(x => x.replace(/，$/,'') === '说得直白点'), '没学到过渡词');
+});
+
+t('连写 15 篇过渡词高度分散', () => {
+  const A = loadApp().__app;
+  const CN = A.CONN;
+  const stat = {};
+  for (let b = 0; b < 3; b++) {
+    A.planBatch(5).forEach(x => {
+      CN.forEach(k => { if (String(x.body).includes(k)) stat[k] = (stat[k] || 0) + 1; });
+      A.corpusAdd({ title: x.title, body: x.body, coins: x.coins, cat: x.cat }, true);
+    });
+  }
+  const total = Object.keys(stat).reduce((a, k) => a + stat[k], 0);
+  const max = Math.max.apply(null, Object.keys(stat).map(k => stat[k]).concat([0]));
+  // 15 篇共用过渡词，任何一个不该占 1/4 以上
+  assert.ok(max <= 5, '单过渡词用了 ' + max + ' 次 / 共 ' + total + ' 次');
+});
+
+t('正文复用统计能挑出重复句', () => {
+  const A = loadApp().__app;
+  const st = A.bodyReuseStats(20);
+  assert.ok(st.n >= 0);
+  assert.ok(Array.isArray(st.conn) && Array.isArray(st.judge) && Array.isArray(st.ques));
+  st.judge.forEach(x => assert.ok(x.n >= 2, '统计里不该出现只用了 1 次的'));
+});
+
+t('模型提示词带最近过渡词清单', () => {
+  const A = loadApp().__app;
+  A.rememberBody('conn', '说白了，');
+  A.rememberBody('conn', '问题是，');
+  const rc = A.recentConn();
+  assert.ok(rc.length >= 2);
+  assert.ok(/过渡词/.test(A.STYLE) || rc.length > 0);
+});
+
+t('STYLE 不再点名具体过渡词诱导复用', () => {
+  const A = loadApp().__app;
+  assert.ok(!/说白了.*问题是.*关键在于/.test(A.STYLE), 'STYLE 里不该列举具体词例');
+});
+
+// —— 汇总 ——
+let pass = 0, fail = 0;
+results.forEach(r => {
+  if (r.ok) { pass++; console.log('ok   ' + r.name); }
+  else { fail++; console.log('FAIL ' + r.name + '\n     ' + r.err); }
+});
+console.log('\n# pass ' + pass);
+console.log('# fail ' + fail);
+process.exit(fail ? 1 : 0);

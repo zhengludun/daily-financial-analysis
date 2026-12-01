@@ -108,7 +108,34 @@ const RISK_FAIL=10, RISK_LOW=1, RISK_SOFT=4, RISK_HARD=8, LOW_RATIO=0.3;
 /* 字数口径集中管理：模型目标比上限低 25，给它爱往上限顶的习惯留缓冲 */
 const MIN_CHARS=400, MAX_CHARS=450, TARGET_CHARS=425, TRIM_TO=435;
 /* 通用词白名单：即使被橙色条统计，也只封顶在软风险，不进硬禁，防误伤 */
-const RISK_WHITE=['价格','手续费','节点','网络','代币','程序','收入','交易','成本','行情','地址','机制','结构','账号','平台','链上','费用','需求','报酬','任务','算力','渲染','系统','数据','时间','市场','品种','深度','滑点','档位','基金','订单','挂单','吃单','持仓','钱包','私钥','密钥'];
+const RISK_WHITE=['价格','手续费','节点','网络','代币','程序','收入','交易','成本','行情','地址','机制','结构','账号','平台','链上','费用','需求','报酬','任务','算力','渲染','系统','数据','时间','市场','品种','深度','滑点','档位','基金','订单','挂单','吃单','持仓','钱包','私钥','密钥',
+ /* 钱包安全与治理类：单独看都是正常科普词，被橙色条扫到也不该硬禁 */
+ '给权限','授权','代理的钱包','限额','资源分配','执行任务','吸收波动','七天冷却','缓冲池','累进率','投票','创作者','投票者'];
+/* 核心高危语素：只要沾上，基本等于金融产品说明书，一次就硬禁。
+   注意不能把自动替换的目标词也列进来（质押/强平线是抵押/清算线的替换出口），
+   否则换完还是命中，替换就白做了。 */
+const RISK_CORE=['借贷','清算','杠杆','爆仓','返佣','回购','净值','折价','赎回','抵押','增发','解锁','分红','分奖励','承诺','保本','稳赚','兜底','垫付','赔付','补偿','年化','复利','利息','暴利','翻倍','自动平'];
+/* 硬禁词总量上限：词库不能无限膨胀，超了按分数淘汰最低的降回建议替换 */
+const HARD_CAP=60;
+function riskCoreIn(w){
+  const s=String(w);
+  for(let i=0;i<RISK_CORE.length;i++) if(s.includes(RISK_CORE[i])) return RISK_CORE[i];
+  return '';
+}
+function riskCoreHit(w){ return !!riskCoreIn(w); }
+/* 词条最长的字数上限：超过这条线的多半是模型抓的句子片段，不是词 */
+const RISK_WORD_MAX=5;
+/* 清洗模型给出的风险词：去标点空格、丢句子片段、命中高危语素就只收语素本身。
+   收语素而不是整句，词库才通用——「折价卖」收成「折价」，下次「折价出」一样能拦。 */
+function normRiskWords(list){
+  const out=[];
+  (list||[]).forEach(raw=>{
+    const w=String(raw==null?'':raw).replace(/[\s"'“”‘’「」『』《》()（）\[\],，。、;；:：!！?？·—]/g,'');
+    if(w.length<2||w.length>RISK_WORD_MAX) return;
+    out.push(riskCoreIn(w)||w);
+  });
+  return Array.from(new Set(out));
+}
 /* 自动替换映射：确定性替换，不耗 token，长词先替换避免被短词覆盖 */
 const RISK_REPLACE=[['清算线','强平线'],['清算','强平'],['抵押','质押'],['返佣','奖励'],['回购','收回'],['借贷','持仓']];
 function applyRiskReplace(t){
@@ -129,8 +156,24 @@ function bumpRisk(word,delta,failN,lowN){
   if(isWhite(word)&&cur.lv>1) cur.lv=1;
   S.risk[word]=cur; return cur;
 }
-/* 橙色条：命中词直接 +10、fail+1（新词由此入库） */
-function bumpFromFail(words){ (words||[]).forEach(w=>bumpRisk(w,RISK_FAIL,1,0)); }
+/* 橙色条分级入库，不再一棍子打死：
+   核心高危语素（借贷/清算/赎回/返佣/回购这类）→ +10 直接硬禁；
+   其余被橙色条扫到的词 → +4 先到建议替换，第二次再硬禁，给正常术语留活路。 */
+function bumpFromFail(words){
+  normRiskWords(words).forEach(w=>{
+    if(riskCoreHit(w)) bumpRisk(w,RISK_FAIL,1,0);
+    else bumpRisk(w,RISK_SOFT,1,0);
+  });
+}
+/* 硬禁词超上限时，把分数最低的降回建议替换（静态老词库不参与淘汰） */
+function trimHard(){
+  const hard=Object.keys(S.risk).filter(w=>S.risk[w].lv===2&&!BANNED.includes(w));
+  if(hard.length<=HARD_CAP) return 0;
+  hard.sort((a,b)=>S.risk[b].s-S.risk[a].s);
+  let n=0;
+  hard.slice(HARD_CAP).forEach(w=>{ S.risk[w].lv=1; n++; });
+  return n;
+}
 /* 低流量：只给已在候选表的词 +1，不自动扩新词 */
 function bumpFromLow(words){ (words||[]).forEach(w=>{ if(S.risk[w]) bumpRisk(w,RISK_LOW,0,1); }); }
 /* 高流量抵消：出现一次 −1，最低 0 */
@@ -158,6 +201,9 @@ function load(){
   if(!s.sent||typeof s.sent!=='object') s.sent={d:'',n:0};
   s.risk=s.risk||{};
   s.riskWhite=Array.isArray(s.riskWhite)&&s.riskWhite.length?s.riskWhite:RISK_WHITE.slice();
+  /* 正文句式使用记录：最近用过的过渡词/判断句/问句自动退避，避免一篇篇写成同一个模子 */
+  s.bodyRecent=(s.bodyRecent&&typeof s.bodyRecent==='object')?s.bodyRecent:{conn:[],judge:[],ques:[]};
+  ['conn','judge','ques'].forEach(k=>{ if(!Array.isArray(s.bodyRecent[k])) s.bodyRecent[k]=[]; });
   /* 静态硬禁词同步进风险表，保证老的 BANNED 仍是硬禁级 */
   BANNED.forEach(w=>{ if(!s.risk[w]) s.risk[w]={s:RISK_HARD,fail:0,low:0,lv:2}; });
   return s;
@@ -194,6 +240,8 @@ function sim(a,b){const A=bigrams(a),B=bigrams(b);if(!A.size||!B.size)return 0;l
 function corpusAdd(it,silent){
   S.corpus=S.corpus||[];
   const t=(it.title||'').trim(); if(!t) return null;
+  /* 入库顺带把这篇的句式记进退避清单，下一篇写稿会自动避开 */
+  try{ learnBodyPatterns(it.body); }catch(e){}
   let e=S.corpus.find(x=>sim(x.t,t)>=0.8);
   if(e){ e.t=t; e.body=it.body; e.c=it.coins||e.c; e.d=today(); if(!silent) save(); return e; }
   e={id:'c'+Date.now().toString(36)+Math.floor(Math.random()*1e4).toString(36),t,body:it.body,c:it.coins||[],cat:it.cat||'B',d:today(),v:0,src:'workbench',human:it.human?1:0};
@@ -213,16 +261,32 @@ function postByCorpus(cid,t){
   if(t) p=S.posts.find(x=>!x.cid&&sim(x.t,t)>=0.85);
   return p||null;
 }
-const CONN=['说白了，','问题是，','注意，','换个说法，','关键在于，','再往深一层，','这里有个细节，','别忽略一点，'];
+/* 正文句式最近使用记录保留条数：24 个过渡词里避开最近 12 个，还剩一半可选 */
+const BODY_RECENT_MAX=12;
+const CONN=['说白了，','问题是，','注意，','换个说法，','关键在于，','再往深一层，','这里有个细节，','别忽略一点，',
+ '往细里说，','掰开看，','说得直白点，','有意思的是，','真正麻烦的地方，','容易被忽略的是，','换个角度，','说到底，',
+ '再补一句，','顺带提一句，','还有个点，','不好听的话，','摊开算，','往实际操作上说，','别忘了，','说穿了，'];
 const JUDGE={
- A:['这一步不做，风险就一直挂在你账上。','不用等出事才去翻设置，现在就能改。','便宜的是手续费，贵的是没看清那一眼。'],
- B:['这笔账算清楚，比盯一晚上盘有用。','数字不会骗人，规则写在链上就不认情绪。','钱从哪来、往哪去，比涨跌更值得看。'],
- C:['它值多少不看故事，看有没有人愿意接。','结构决定结果，不是价格决定结果。','看懂了这一层，再看盘面就不容易上头。']
+ A:['这一步不做，风险就一直挂在你账上。','不用等出事才去翻设置，现在就能改。','便宜的是手续费，贵的是没看清那一眼。',
+    '授权给出去容易，收回来要你亲自跑一趟。','真出事那天，能救你的不是客服，是你自己留的后手。',
+    '规则写得再细，你没看就等于没有。','先把最坏的情况想清楚，再决定要不要下手。','这类坑不新鲜，新鲜的是总有人第一次踩。'],
+ B:['这笔账算清楚，比盯一晚上盘有用。','数字不会骗人，规则写在链上就不认情绪。','钱从哪来、往哪去，比涨跌更值得看。',
+    '成本不显眼，但它是你唯一能提前算准的那一项。','进出的差价，往往比方向更能决定你赚不赚。',
+    '账面上那点收益，扣掉走完一圈的成本才算数。','能提前算出来的损失，就不叫意外。','便宜和划算，中间差着一整套规则。'],
+ C:['它值多少不看故事，看有没有人愿意接。','结构决定结果，不是价格决定结果。','看懂了这一层，再看盘面就不容易上头。',
+    '名字换来换去，底下那套账没变。','机制摆在那，情绪只影响你什么时候看它。',
+    '同样是涨，有人靠结构，有人靠运气。','能讲清楚的东西未必值钱，讲不清的往往有坑。','你以为在参与，其实是在替别人承担。']
 };
 const QUES={
- A:['你会先去撤授权，还是先等这波过去？','真出事那天，你手上有没有备用钥匙？','这条线你打算留多少缓冲，三成够吗？'],
- B:['这笔成本你算进去了吗，还是只看报价？','同样的仓位，你愿意为速度多付多少？','解锁那天，你是加还是减？'],
- C:['你买的是资产，还是别人给的凭证？','没有现金流的东西，你凭什么给它定价？','如果没人接盘，它还值这个价吗？']
+ A:['你会先去撤授权，还是先等这波过去？','真出事那天，你手上有没有备用钥匙？','这条线你打算留多少缓冲，三成够吗？',
+    '这笔风险，你打算自己扛，还是提前甩出去？','授权清单你多久没翻过了？',
+    '真轮到你头上，你知道第一步该点哪里吗？','留后手这件事，你排在计划里了吗？','换个入口再试一次，你敢说结果一样吗？'],
+ B:['这笔成本你算进去了吗，还是只看报价？','同样的仓位，你愿意为速度多付多少？','解锁那天，你是加还是减？',
+    '一整圈走下来，你手里还剩多少？','这个价差，是市场给的还是你没算到的？',
+    '你算的是收益，还是算的净收益？','多付的这点，换来了什么？','便宜那一档，你用得上吗？'],
+ C:['你买的是资产，还是别人给的凭证？','没有现金流的东西，你凭什么给它定价？','如果没人接盘，它还值这个价吗？',
+    '这套机制换个名字，你还认识它吗？','你信的到底是逻辑，还是别人的嘴？',
+    '它凭什么值这个数，你说得出来吗？','结构变了，你的判断跟上了吗？','这层包装拆掉，里面还剩什么？']
 };
 
 function pfacts(c){return D.facts.concat(S.extraFacts||[]).filter(f=>f[0]===c)}
@@ -249,8 +313,9 @@ function pickFacts(c,cat,n,used,batchUsed){
 function joinSent(list,i,cu){
   let pre='';
   if(i>0&&Math.random()<0.45){
-    const av=CONN.filter(c=>!cu||!cu.has(c));
-    if(av.length){ pre=av[Math.floor(Math.random()*av.length)]; if(cu)cu.add(pre); }
+    const recent=recentList('conn');
+    const av=CONN.filter(c=>(!cu||!cu.has(c))&&!recent.includes(c));
+    if(av.length){ pre=av[Math.floor(Math.random()*av.length)]; if(cu)cu.add(pre); rememberBody('conn',pre); }
   }
   let s=String(list[i]).replace(/^，/,'');
   return pre+s+(/[。！？]$/.test(s)?'':'。');
@@ -265,13 +330,52 @@ function buildPara(c,cat,n,used,batchUsed,judge,cu){
   txt+=(judge||JUDGE[cat][0]);
   return txt;
 }
+function recentList(k){ return (S.bodyRecent&&S.bodyRecent[k])||[]; }
+function rememberBody(k,v){
+  if(!S.bodyRecent) S.bodyRecent={conn:[],judge:[],ques:[]};
+  /* 同一句只留一份，重复出现说明它又被用了，挪到最新位置压后面别再挑 */
+  const arr=recentList(k).filter(x=>x!==v).concat([v]).slice(-BODY_RECENT_MAX);
+  S.bodyRecent[k]=arr;
+}
+/* 从成稿正文里学习句式：过渡词、段尾判断句、结尾问句，进退避清单。
+   模型模式下正文不由本地模板拼装，只能靠这步把实际用过的句子记下来。 */
+function learnBodyPatterns(body){
+  const t=String(body||'');
+  if(!t) return 0;
+  let n=0;
+  /* CONN 里的词带尾逗号，正文里可能不带，按裸词匹配才不会漏 */
+  CONN.forEach(k=>{ const bare=k.replace(/[，,]$/,''); if(bare.length>1&&t.includes(bare)){ rememberBody('conn',k); n++; } });
+  t.split(/\n{2,}/).forEach(seg=>{
+    const m=seg.match(/（近\s*24\s*小时[^）]*）[。！]?([^。！？]{8,60}[。！？])/);
+    if(m&&m[1]){ rememberBody('judge',m[1]); n++; }
+  });
+  const q=t.trim().match(/[^。！\n]{8,60}？$/);
+  if(q){ rememberBody('ques',q[0]); n++; }
+  return n;
+}
 function pickJudges(cat,n){
-  return JUDGE[cat].slice().sort(()=>Math.random()-0.5).slice(0,n);
+  const recent=recentList('judge');
+  const pool=JUDGE[cat].filter(j=>!recent.includes(j));
+  const pick=(pool.length>=n?pool:JUDGE[cat]).slice().sort(()=>Math.random()-0.5).slice(0,n);
+  pick.forEach(j=>rememberBody('judge',j));
+  return pick;
+}
+function pickQues(cat){
+  const recent=recentList('ques');
+  const pool=QUES[cat].filter(q=>!recent.includes(q));
+  const arr=pool.length?pool:QUES[cat];
+  const q=arr[Math.floor(Math.random()*arr.length)];
+  rememberBody('ques',q);
+  return q;
+}
+/* 最近用过的过渡词，模型写稿时作为「别再用」清单传过去 */
+function recentConn(){
+  return recentList('conn').map(x=>x.replace(/，$/,''));
 }
 function buildBody(cat,coins,nm,no,batchUsed){
   const used=new Set(); const cu=new Set(); const js=pickJudges(cat,3);
   const paras=coins.map((c,i)=>buildPara(c,cat,i===0?nm:no,used,batchUsed,js[i%3],cu));
-  return paras.join('\n\n')+'\n\n'+QUES[cat][Math.floor(Math.random()*QUES[cat].length)];
+  return paras.join('\n\n')+'\n\n'+pickQues(cat);
 }
 function splitSents(p){return p.split('。').filter(Boolean).map(x=>x+'。')}
 function addFact(body,coins,tried){
@@ -882,6 +986,23 @@ function humanABStats(){
   const pack=x=>({n:x.n,vn:x.vn,avg:x.vn?Math.round(x.sum/x.vn):0});
   return {human:pack(g[1]),plain:pack(g[0])};
 }
+/* 正文同质化统计：看最近 N 篇里过渡词和段尾判断句被重复用了多少次 */
+function bodyReuseStats(n){
+  const recent=(S.corpus||[]).slice(-(n||20));
+  const conn={}, judge={}, ques={};
+  recent.forEach(c=>{
+    const t=String(c.body||'');
+    CONN.forEach(k=>{ if(t.includes(k)) conn[k]=(conn[k]||0)+1; });
+    t.split(/\n{2,}/).forEach(seg=>{
+      const m=seg.match(/（近\s*24\s*小时[^）]*）[。！]?([^。！？]{8,60}[。！？])/);
+      if(m) judge[m[1]]=(judge[m[1]]||0)+1;
+    });
+    const q=t.trim().match(/[^。！\n]{8,60}？$/);
+    if(q) ques[q[0]]=(ques[q[0]]||0)+1;
+  });
+  const top=o=>Object.keys(o).map(k=>({k:k,n:o[k]})).sort((a,b)=>b.n-a.n).filter(x=>x.n>=2);
+  return {n:recent.length,conn:top(conn),judge:top(judge),ques:top(ques)};
+}
 /* 导出台账：一篇一行，有流量填数字，没有写「暂无」；台账 + 成稿库里没进台账的篇目都覆盖 */
 function exportCsv(){
   const rows=[['序号','标题','流量','分类','日期','来源']];
@@ -1053,15 +1174,25 @@ function pageSet(){
     <div class="note" style="margin-top:8px">数据只在这台设备的浏览器里，换设备用备份文件搬。币池 ${POOL.length} 个自动轮换，OKB / RE 不进自动池。</div>
   </div>
   <div class="card">
-    <div class="h"><div class="t"><span class="dot"></span>标题同质化诊断</div><div class="xs mut">${S.titles.length} 条 / ${TITLE_PAT.length} 个模板</div></div>
+    <div class="h"><div class="t"><span class="dot"></span>标题与正文同质化诊断</div><div class="xs mut">${S.titles.length} 条 / ${TITLE_PAT.length} 个模板</div></div>
     ${(function(){
       const cl=titleClusters(S.titles);
       const dup=cl.filter(x=>x.n>=3);
       const top=cl.slice(0,6);
       const dupN=cl.filter(x=>x.n>=2).reduce((a,x)=>a+x.n-1,0);
-      return '<div class="note" style="margin-bottom:8px">按句式骨架聚类，同骨架的标题算一个模子。当前有 <b>'+dupN+'</b> 条属于重复骨架，重灾区 '+dup.length+' 个。</div>'
+      return '<div class="note" style="margin-bottom:8px">标题：按句式骨架聚类，同骨架算一个模子。当前有 <b>'+dupN+'</b> 条属于重复骨架，重灾区 '+dup.length+' 个。</div>'
         + top.map(x=>'<div class="tl"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:62%">'+esc(x.k.slice(0,18)||x.t.slice(0,18))+'</span><span class="v '+(x.n>=5?'warn':'mut')+'">'+x.n+' 次</span></div>').join('')
-        + '<div class="tip">模板池已扩到 '+TITLE_PAT.length+' 个，每个模板最多用 '+PAT_CAP+' 次，超了自动换骨架。老标题里的重复骨架建议在复盘页删掉，或导一批新标题进来稀释。</div>';
+        + '<div class="tip">模板池 '+TITLE_PAT.length+' 个，每个最多用 '+PAT_CAP+' 次；同一骨架全库只允许用 1 次。老标题里的重复骨架建议在复盘页删掉，或导一批新标题稀释。</div>';
+    })()}
+    ${(function(){
+      const st=bodyReuseStats(20);
+      if(!st.n) return '<div class="hr"></div><div class="note">成稿库还没有内容，写几篇后再来看正文复用情况。</div>';
+      const line=x=>'<div class="tl"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:64%">'+esc(x.k)+'</span><span class="v '+(x.n>=4?'warn':'mut')+'">'+x.n+' 篇</span></div>';
+      const blk=(t,arr)=>arr.length?'<div class="xs" style="margin:10px 0 4px">'+t+'</div>'+arr.slice(0,5).map(line).join(''):'';
+      return '<div class="hr"></div>'
+        +'<div class="note" style="margin-bottom:6px">正文：最近 '+st.n+' 篇成稿里，这些句式被重复使用（出现 2 篇以上才列）。</div>'
+        +blk('过渡词重复',st.conn)+blk('段尾判断句重复',st.judge)+blk('结尾问句重复',st.ques)
+        +'<div class="tip">过渡词池 24 个、判断句每类 8 句、问句每类 8 句，最近 12 条会自动退避；模型写稿时也会把这份清单传过去要求换新。</div>';
     })()}
   </div>
   <div class="card">
@@ -1538,10 +1669,13 @@ async function handlePublishFail(){
   const cv=document.createElement('canvas'); cv.width=W; cv.height=H;
   cv.getContext('2d').drawImage(IMP.img,0,0,W,H);
   const got=await failVision(cv);
-  /* 模型给的风险词 + 正文里匹配到的已在库词，统一走橙色条强信号 */
+  /* 模型给的风险词 + 正文里匹配到的已在库词，按分级入库（高危硬禁、其余先建议替换） */
   bumpFromFail(got.risk);
   const inLib=Object.keys(S.risk).filter(w=>got.body.includes(w));
   bumpFromFail(inLib.filter(w=>!got.risk.includes(w)));
+  /* 硬禁总量超上限就淘汰尾部的，别让词库越养越窄最后无词可写 */
+  const trimmed=trimHard();
+  if(trimmed) logev('硬禁淘汰',{n:trimmed});
   save();
   return got;
 }
@@ -1848,16 +1982,31 @@ const LVNAME=['观察','建议替换','硬禁'];
 function renderFailDiag(ov,got){
   const res=ov.querySelector('#ovRes');
   const words=Object.keys(S.risk).filter(w=>got.body.includes(w)||got.risk.includes(w));
-  const list=words.map(w=>{
+  const core=words.filter(w=>S.risk[w].lv===2);
+  const soft=words.filter(w=>S.risk[w].lv<2);
+  const line=w=>{
     const e=S.risk[w];
-    return '<div style="display:flex;justify-content:space-between;padding:6px 8px;margin-bottom:4px;background:#1a2127;border-radius:6px"><span>'+esc(w)+'</span><span class="'+(e.lv===2?'red':e.lv===1?'mut':'')+'">'+LVNAME[e.lv]+' · 分'+e.s+' · 拦'+e.fail+'/低'+e.low+'</span></div>';
-  }).join('')||'<div class="note">没识别到具体风险词，可点模型改写让它重写高风险表述。</div>';
-  res.innerHTML='<div class="note" style="margin-bottom:8px">检测到发布失败，以下词已按橙色条强信号入库（通用词只到建议替换）。</div>'
-   +'<div style="font-weight:600;margin-bottom:6px">'+esc(got.title)+'</div>'+list
+    return '<div style="display:flex;align-items:center;gap:6px;padding:6px 8px;margin-bottom:4px;background:#1a2127;border-radius:6px"><span style="flex:1">'+esc(w)+'</span>'
+      +'<span class="'+(e.lv===2?'red':e.lv===1?'mut':'')+'" style="flex:0 0 auto">'+LVNAME[e.lv]+' · 分'+e.s+' · 拦'+e.fail+'</span>'
+      +(e.lv<2?'<button class="mini" data-up="'+esc(w)+'" style="flex:0 0 auto">升硬禁</button>':'')+'</div>';
+  };
+  const head=(t,n,cls)=>'<div class="xs" style="margin:8px 0 4px"><span class="'+cls+'">'+t+'</span> · '+n+' 个</div>';
+  res.innerHTML='<div class="note" style="margin-bottom:8px">检测到发布失败。只有沾金融产品语素的才直接硬禁，其余先降到建议替换，再被拦一次才升级——避免正常术语被一刀切。</div>'
+   +'<div style="font-weight:600;margin-bottom:6px">'+esc(got.title)+'</div>'
+   +(core.length?head('高危 · 直接硬禁',core.length,'red')+core.map(line).join(''):'')
+   +(soft.length?head('边界 · 先建议替换',soft.length,'mut')+soft.map(line).join(''):'')
+   +(words.length?'':'<div class="note">没识别到具体风险词，可点模型改写让它重写高风险表述。</div>')
    +'<div class="row" style="margin-top:10px"><button class="btn btn2" id="fdAuto">一键自动替换</button><button class="btn" id="fdModel">模型过审改写</button></div>'
    +'<div id="fdOut" class="note" style="margin-top:8px"></div>';
   ov.querySelector('#fdAuto').onclick=()=>autoReplaceFail(got);
   ov.querySelector('#fdModel').onclick=()=>modelRewriteFail(got,ov);
+  /* 被判成边界的词，你觉得确实危险可以手动提到硬禁 */
+  Array.prototype.slice.call(res.querySelectorAll('button[data-up]')).forEach(b=>{
+    b.onclick=()=>{
+      const w=b.getAttribute('data-up');
+      if(S.risk[w]){ S.risk[w].s=Math.max(RISK_HARD,S.risk[w].s); S.risk[w].lv=2; save(); renderFailDiag(ov,got); }
+    };
+  });
 }
 /* 自动替换：按替换映射做确定性替换，不耗 token，结果放进成稿库 */
 function autoReplaceFail(got){
@@ -2075,9 +2224,9 @@ async function rewrite(a){
   return out;
 }
 const CAT2TAG={A:['安全'],B:['成本','供应','收益'],C:['结构']};
-const STYLE='写法：素材只是给你理解机制用的，绝不照抄原句，必须用自己的话重述、自己组织句式；口语、老练的盘手腔，可用「说白了」「问题是」「关键在于」这类过渡，但别每段都用同一个；机制讲透 4-6 句，不喊单、不预测涨跌、不给投资建议；不写标题、不写解释、不用 markdown、不用列表、不用小标题。';
+const STYLE='写法：素材只是给你理解机制用的，绝不照抄原句，必须用自己的话重述、自己组织句式；口语、老练的盘手腔，过渡词每篇换着来，别反复用同一个；机制讲透 4-6 句，不喊单、不预测涨跌、不给投资建议；不写标题、不写解释、不用 markdown、不用列表、不用小标题。';
 /* 降 AI 味写法：只在 A/B 实验里命中「降AI组」的篇目按需注入，原版组不追加 */
-const HUMAN_STYLE='降机器腔要求：长短句交替，连着长句就插一个短句，单句四十字上下，别一逗到底也别全是短句；禁用「首先、其次、最后、综上、综上所述、由此可见、随着……不断发展、具有重要意义」这类模板套话；多用「的、了、会、把、能」让句子有黏连感，别每段同一个句式、别整齐排比，三段不要写成一个模子。';
+const HUMAN_STYLE='降机器腔要求：长短句交替，连着长句就插一个短句，单句四十字上下，别一逗到底也别全是短句；禁用「首先、其次、最后、综上、综上所述、由此可见、随着……不断发展、具有重要意义」这类模板套话；多用「的、了、会、把、能」让句子有黏连感，别每段同一个句式、别整齐排比，三段不要写成一个模子；每篇的过渡词和段尾判断句都要重新想，不许沿用上一篇的原句。';
 function coinOf(s){return D.coins.find(c=>c.s===s)||{s,p:0,ch:0}}
 function sendBlock(s,lead){
   const fs=pfacts(s).slice().sort(()=>Math.random()-0.5);
@@ -2097,6 +2246,11 @@ async function modelWrite(it,prev){
    +'本篇三个币，第一个是主角，篇幅最大：'+coins.join('、')+'\n\n'
    +'可用机制素材（只用这里的机制与数字，不许编新数字、不许编新项目）：\n'+blocks+'\n\n'
    +getRules()+'\n'+STYLE+(it.human?'\n'+HUMAN_STYLE:'')+'\n'
+   +((function(){
+      const rc=recentConn();
+      return rc.length?'最近几篇过渡词用得太密，这次一律换新的，别再用：'+rc.join('、')+'\n'
+        +'段尾那句判断也别沿用上一篇的说法，自己重新想一句。\n':'';
+    })())
    +'关键：每个币的 $ 标签只在段尾价格注脚出现一次，机制叙述里不要再打 $；三个币各一段，段间空行；'
    +'注脚格式照抄：$'+coins[0]+' 现报 '+fp(coinOf(coins[0]).p)+'（近 24 小时 '+pct(coinOf(coins[0]).ch)+'）。\n'
    +'字数硬性 '+MIN_CHARS+'-'+MAX_CHARS+'（含标点），目标 '+TARGET_CHARS+'；三段各约 140 字，宁可短一点也别超 '+MAX_CHARS+'。只输出正文。';
@@ -2248,7 +2402,7 @@ function download(name,txt){
   setTimeout(()=>URL.revokeObjectURL(a.href),1500);
 }
 function loadDefaults(){
-  return {posts:JSON.parse(JSON.stringify(D.posts)),titles:D.titles.slice(),settings:Object.assign({},D.settings),batch:null,pending:[],extraFacts:[],corpus:[],sent:{d:'',n:0},risk:{},riskWhite:RISK_WHITE.slice(),ui:{view:'dash'}};
+  return {posts:JSON.parse(JSON.stringify(D.posts)),titles:D.titles.slice(),settings:Object.assign({},D.settings),batch:null,pending:[],extraFacts:[],corpus:[],sent:{d:'',n:0},risk:{},riskWhite:RISK_WHITE.slice(),bodyRecent:{conn:[],judge:[],ques:[]},ui:{view:'dash'}};
 }
 
 function render(){
