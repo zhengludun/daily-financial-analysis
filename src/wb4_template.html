@@ -100,6 +100,14 @@ canvas{max-width:100%;display:block;border-radius:8px}
 const D = __DATA__;
 const KEY='okxwb_v4';
 const BANNED=D.banned;
+/* 标题与正文共用的雷区判定：静态雷区词 + 动态学到的硬禁词，标题里出现就整条作废重来 */
+function minefieldHit(t){
+  const s=String(t||'');
+  if(BANNED.some(w=>s.includes(w))) return true;
+  const rk=(typeof S!=='undefined'&&S&&S.risk)||{};
+  for(const w in rk){ if(rk[w]&&rk[w].lv===2&&w.length>=2&&s.includes(w)) return true; }
+  return false;
+}
 const KINDS={m:'机制',p:'参数',g:'后果',a:'动作'};
 const CATN={A:'避坑·可操作',B:'钱·成本',C:'概念·结构'};
 const POOL=D.coins.filter(c=>!D.skip.includes(c.s));
@@ -506,18 +514,32 @@ function titleClusters(titles){
   return Object.keys(m).map(k=>({k:k,n:m[k].n,t:m[k].t})).sort((a,b)=>b.n-a.n);
 }
 /* 只并标题：走相似度去重，不碰台账和设置 */
+/* 台账里老标题末尾的「（2）（3）」是当年兜底加序号留下的，不是标题内容。
+   这类后缀既是发布重复的痕迹，也会拉低骨架去重的准确率，统一剥掉。 */
+function stripDupSuffix(t){
+  return String(t==null?'':t).replace(/[（(]\s*\d+\s*[）)]\s*$/,'').replace(/\s+/g,' ').trim();
+}
+/* 一键清掉台账与成稿库里所有标题的序号后缀，返回清理条数 */
+function cleanTitleSuffixes(){
+  let n=0;
+  S.titles=(S.titles||[]).map(t=>{ const c=stripDupSuffix(t); if(c!==t){ n++; return c; } return t; });
+  (S.corpus||[]).forEach(it=>{ const c=stripDupSuffix(it.title); if(c!==it.title){ n++; it.title=c; } });
+  if(n) save();
+  return n;
+}
 function importTitles(list){
   S.titles=S.titles||[];
-  let add=0,skip=0,short=0;
+  let add=0,skip=0,short=0,fixed=0;
   (list||[]).forEach(raw=>{
-    const t=String(raw==null?'':raw).trim();
+    let t=String(raw==null?'':raw).trim();
     if(!t){ skip++; return; }
+    const c=stripDupSuffix(t); if(c!==t){ t=c; fixed++; }
     if(t.length<6){ short++; return; }
     if(S.titles.some(x=>sim(x,t)>=0.25)){ skip++; return; }
     S.titles.push(t); add++;
   });
   save();
-  return {add:add,skip:skip,short:short};
+  return {add:add,skip:skip,short:short,fixed:fixed};
 }
 /* 备份文件兼容：工作台备份 / 纯字符串数组 / {titles:[...]} / {items:[...]} 都能抽出标题 */
 function extractTitleList(o){
@@ -538,6 +560,10 @@ function extractTitleList(o){
 const PAT_CAP=5;
 /* 同一骨架最多用 1 次：字符相似度对「换两个词的同一句式」不敏感，靠骨架兜住 */
 const SKEL_CAP=1;
+/* 骨架判据只看最近这么多条，不做全库永久封禁。
+   全库统计的话，台账攒到 240 条时 60 个骨架早被占满，每条新标题都只能走兜底，
+   兜底又加序号，「（2）（3）」就越堆越多——这正是标题后缀带（2）的根。 */
+const SKEL_WINDOW=40;
 /* 模板骨架：把占位符换成能被归一化的样例值，再走同一套骨架归一。
    比抠固定片段更稳，短模板（如「先看{w}，再看{c}」）也能算准。 */
 function patSkeleton(p){
@@ -546,19 +572,24 @@ function patSkeleton(p){
     .replace(/\{w\}/g,'手续费')
     .replace(/\{a\}/g,'撤授权'));
 }
-/* 统计每个模板在历史标题里出现了几次：标题先归一成骨架，再按骨架计数匹配 */
-function patUsage(usedTitles){
+/* 统计每个模板在历史标题里出现了几次：标题先归一成骨架，再按骨架计数匹配。
+   windowN 传了就只看最近这些条，避免老台账把配额吃光导致新标题无模板可用 */
+function patUsage(usedTitles,windowN){
+  const list=windowN?(usedTitles||[]).slice(-windowN):(usedTitles||[]);
   const counts={};
-  (usedTitles||[]).forEach(t=>{ const k=titleSkeleton(t); counts[k]=(counts[k]||0)+1; });
+  list.forEach(t=>{ const k=titleSkeleton(t); counts[k]=(counts[k]||0)+1; });
   return TITLE_PAT.map(p=>counts[patSkeleton(p)]||0);
 }
+/* 关键词库：一律用中性、可写的词。这些词会被直接塞进标题和正文，
+   所以绝不能出现清算线、回购、净值、解锁、分红这类高危词，也不能有通胀这种雷区词。
+   标题出口还有 minefieldHit 兜一道，这里漏了词也不至于发出去。 */
 const WLIB={
- A:['授权','提款','清算线','权限','滑点','止损','签名','密钥'],
- B:['手续费','解锁','回购','净值','供应','排队','成本','仓位'],
+ A:['授权','提款','权限','滑点','签名','密钥','白名单','冷钱包'],
+ B:['手续费','提现','供应','排队','成本','仓位','价差','到账'],
  C:['定价','结构','深度','机制','流动性','凭证','估值','叙事']
 };
-const ACTL={'授权':'撤授权','提款':'提款','清算线':'加仓','权限':'给权限','滑点':'市价单','止损':'挂止损','签名':'签名','密钥':'交私钥','手续费':'冲进去','解锁':'追高','回购':'等回购','净值':'按面值算','供应':'算流通','排队':'去提','成本':'只看报价','仓位':'满仓','定价':'给估值','结构':'看故事','深度':'打大单','机制':'照抄','流动性':'做大额','凭证':'当真币','估值':'听叙事'};
-const KWBYTAG={安全:['授权','权限','密钥','清算线','止损'],成本:['手续费','滑点','排队','成本','仓位'],供应:['解锁','供应','流通','通胀'],收益:['收益','净值','回购','分红'],结构:['结构','深度','机制','凭证']};
+const ACTL={'授权':'撤授权','提款':'提款','权限':'给权限','滑点':'市价单','签名':'签名','密钥':'交私钥','白名单':'进白名单','冷钱包':'用冷钱包','手续费':'冲进去','提现':'去提现','供应':'算流通','排队':'去提','成本':'只看报价','仓位':'满仓','价差':'看价差','到账':'等到账','定价':'给估值','结构':'看故事','深度':'打大单','机制':'照抄','流动性':'做大额','凭证':'当真币','估值':'听叙事','叙事':'听叙事'};
+const KWBYTAG={安全:['授权','权限','密钥','白名单','冷钱包'],成本:['手续费','滑点','排队','成本','仓位'],供应:['供应','流通','提现','到账'],收益:['收益','到账','价差','复投'],结构:['结构','深度','机制','凭证']};
 function kwFor(c,cat){
   const fs=pfacts(c).slice().sort(()=>Math.random()-0.5);
   const tag=fs.length?fs[0][2]:'';
@@ -574,12 +605,15 @@ function titleHit(t,used){
 }
 function makeTitle(cat,coins,usedTitles,kw){
   const c=coins[0];
-  let best=null,bs=1e9,bestSk='';
-  /* 先算模板用量，用量少的模板权重高，避免骨架被平均摊满 */
-  const u=patUsage(usedTitles);
-  /* 骨架占用表：字符级相似度挡不住「同一个骨架换两个词」，这里单独做一道骨架级判据 */
+  let best=null,bestMx=1e9,bestSk='';
+  /* 先算模板用量，用量少的模板权重高；只看最近窗口，别让老台账把配额吃空 */
+  const u=patUsage(usedTitles,SKEL_WINDOW);
+  /* 骨架占用表：字符级相似度挡不住「同一个骨架换两个词」，这里单独做一道骨架级判据。
+   同样只看最近 SKEL_WINDOW 条，老标题不再永久占用骨架 */
   const skelUsed={};
-  (usedTitles||[]).forEach(x=>{ const k=titleSkeleton(x); skelUsed[k]=(skelUsed[k]||0)+1; });
+  (usedTitles||[]).slice(-SKEL_WINDOW).forEach(x=>{ const k=titleSkeleton(x); skelUsed[k]=(skelUsed[k]||0)+1; });
+  /* 标题也要过雷区：关键词库里夹带的高危/雷区词，绝不能进标题 */
+  const badWord=t=>riskCoreHit(t)||minefieldHit(t);
   const pickPat=()=>{
     for(let k=0;k<12;k++){
       const ws=TITLE_PAT.map((_,i)=>u[i]>=PAT_CAP?0:1/(u[i]+1));
@@ -603,23 +637,20 @@ function makeTitle(cat,coins,usedTitles,kw){
       .replace(/\s*([，。、：；！？])\s*/g,'$1');
     for(let k=0;k<5;k++) t=t.replace(/([\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])/g,'$1');
     t=t.trim();
+    if(badWord(t)) continue;
     const sk=titleSkeleton(t);
     const skN=skelUsed[sk]||0;
     const mx=(usedTitles||[]).reduce((m,x)=>Math.max(m,sim(x,t)),0);
-    /* 两道关同时过才算合格：字符不够像，且这个骨架还没被用过 */
+    /* 两道关同时过才算合格：字符不够像，且最近窗口里这个骨架还没用过 */
     if(mx<TITLE_BAN_SIM&&skN<SKEL_CAP){ skelUsed[sk]=skN+1; if(pi>=0) u[pi]++; return t; }
-    /* 备选按「骨架用了几次」优先，其次才看字符相似度 */
-    const score=skN*1000+mx;
-    if(score<bs){bs=score;best=t;bestSk=sk;}
+    /* 骨架撞了但字面足够不像的，先留作候选：允许句式复用，但不允许字面雷同 */
+    if(mx<TITLE_BAN_SIM&&mx<bestMx){ bestMx=mx; best=t; bestSk=sk; }
   }
-  /* 兜底：180 次都找不到全新骨架时，用骨架用得最少的备选，再加序号保证物理唯一。
-     这里用精确相等判定（不能再用相似度，否则加后缀仍高相似会无限循环） */
-  const base=best||(c+' 的 '+(kw||'这笔账')+'，你算过吗');
-  if(bestSk) skelUsed[bestSk]=(skelUsed[bestSk]||0)+1;
-  const normSet=new Set((usedTitles||[]).map(x=>norm(x)));
-  let n=2,t=base+'（'+n+'）';
-  while(normSet.has(norm(t))){ n++; t=base+'（'+n+'）'; }
-  return t;
+  /* 兜底：绝不再加「（2）」这种序号。
+     加序号等于自己造一个重复标题，平台和读者都看得出来，还把台账搞脏。
+     宁可用字面相似度最低的候选（骨架可复用、用词不同），也不物理加尾巴。 */
+  if(best) return best;
+  return c+' 的 '+(kw||'这笔账')+'，你算过吗';
 }
 
 /* 排片 */
@@ -1169,6 +1200,9 @@ function pageSet(){
     <div class="row" style="margin-top:8px"><label class="btn btn2" for="stTitleFile" style="text-align:center;line-height:1.5">只导入标题</label></div>
     <div id="stTitleOut" class="note" style="display:none;white-space:pre-wrap;margin-top:6px"></div>
     <div class="tip">只并标题、不动台账和设置。工作台备份、纯标题数组、{titles:[...]} 三种格式都认，相似度超 0.25 的当重复丢掉，导完告诉你净增几条。</div>
+    <div class="row" style="margin-top:8px"><button class="btn btn3" id="stSuffix">清理标题里的（2）后缀</button></div>
+    <div id="stSuffixOut" class="note" style="display:none;white-space:pre-wrap;margin-top:6px"></div>
+    <div class="tip">老台账里有些标题结尾带「（2）（3）」，是当年兜底加序号留下的，不是标题内容。点一下全部剥掉，台账和成稿库一起清。</div>
     <input type="file" id="stTitleFile" accept="application/json" hidden>
     <div class="row" style="margin-top:8px"><button class="btn btn3" id="stClear">清空本机数据</button></div>
     <div class="note" style="margin-top:8px">数据只在这台设备的浏览器里，换设备用备份文件搬。币池 ${POOL.length} 个自动轮换，OKB / RE 不进自动池。</div>
@@ -1303,7 +1337,7 @@ function pageSet_bind(){
       const list=extractTitleList(o);
       if(!list.length){ toast('没从文件里找到标题'); if(out){out.style.display='block';out.textContent='文件里没有 titles 数组，也没有字符串列表。支持工作台备份、纯标题数组、{titles:[...]} 三种格式。';} return; }
       const st=importTitles(list);
-      const msg='文件里 '+list.length+' 条 → 净增 '+st.add+' 条，跳过 '+st.skip+' 条重复'+(st.short?'，忽略 '+st.short+' 条过短':'')+'。标题库现在 '+S.titles.length+' 条。';
+      const msg='文件里 '+list.length+' 条 → 净增 '+st.add+' 条，跳过 '+st.skip+' 条重复'+(st.short?'，忽略 '+st.short+' 条过短':'')+(st.fixed?'，顺手剥掉 '+st.fixed+' 条序号后缀':'')+'。标题库现在 '+S.titles.length+' 条。';
       toast('净增 '+st.add+' 条新标题');
       /* render 会重建 DOM，结果要写回重建后的元素 */
       render();
@@ -1312,6 +1346,15 @@ function pageSet_bind(){
     };
     r.onerror=()=>toast('这个文件读不出来');
     r.readAsText(f);
+  };
+  /* 老台账里带（2）（3）的标题一键剥后缀 */
+  const sfx=document.getElementById('stSuffix');
+  if(sfx) sfx.onclick=()=>{
+    const n=cleanTitleSuffixes();
+    render();
+    const o2=document.getElementById('stSuffixOut');
+    if(o2){ o2.style.display='block'; o2.textContent=n?('清理了 '+n+' 条标题的序号后缀'):'没有需要清理的标题'; }
+    toast(n?('清掉 '+n+' 条'):'没有带序号的标题');
   };
   const cl=document.getElementById('stClear'); if(cl)cl.onclick=()=>{
     if(confirm('清空本机台账、标题库和设置？不可恢复')){try{LS.removeItem('okxwb_log')}catch(e){}localStorage.removeItem(KEY);localStorage.removeItem('okxwb_v3');location.reload()}

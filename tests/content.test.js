@@ -213,6 +213,96 @@ t('STYLE 不再点名具体过渡词诱导复用', () => {
   assert.ok(!/说白了.*问题是.*关键在于/.test(A.STYLE), 'STYLE 里不该列举具体词例');
 });
 
+
+// —— 三、标题后缀与雷区 ——
+t('标题不再出现（2）这类序号后缀', () => {
+  const A = loadApp().__app;
+  const used = A.S.titles.slice();
+  const out = [];
+  for (let i = 0; i < 20; i++) {
+    const t = A.makeTitle(['A', 'B', 'C'][i % 3], ['LDO'], used, '');
+    used.push(t); out.push(t);
+  }
+  out.forEach(t => assert.ok(!/[（(]\s*\d+\s*[）)]/.test(t), '出现序号：' + t));
+});
+
+t('老台账 200+ 条时标题仍不重复', () => {
+  const A = loadApp().__app;
+  const hist = A.S.titles.slice();
+  assert.ok(hist.length > 200, '历史库应有 200 条以上');
+  const used = hist.slice();
+  const out = [];
+  for (let i = 0; i < 20; i++) { const t = A.makeTitle(['A', 'B', 'C'][i % 3], ['SUI'], used, ''); used.push(t); out.push(t); }
+  for (let i = 0; i < out.length; i++)
+    for (let j = i + 1; j < out.length; j++)
+      assert.ok(A.sim(out[i], out[j]) < 0.22, '内部重复：' + out[i] + ' / ' + out[j]);
+  out.forEach(t => { hist.forEach(h => assert.ok(A.sim(h, t) < 0.30, '撞历史：' + t)); });
+});
+
+t('标题不含高危词与雷区词', () => {
+  const A = loadApp().__app;
+  const bad = [];
+  for (let i = 0; i < 60; i++) {
+    const t = A.makeTitle(['A', 'B', 'C'][i % 3], ['LDO'], [], '');
+    if (A.riskCoreHit(t) || A.minefieldHit(t)) bad.push(t);
+  }
+  assert.strictEqual(bad.length, 0, '带高危/雷区的标题：' + bad.join(' | '));
+});
+
+t('关键词库已经清掉高危词', () => {
+  const A = loadApp().__app;
+  ['A', 'B', 'C'].forEach(k => A.WLIB[k].forEach(w => {
+    assert.ok(!A.riskCoreHit(w), 'WLIB.' + k + ' 里的「' + w + '」仍是高危词');
+    assert.ok(!A.minefieldHit(w), 'WLIB.' + k + ' 里的「' + w + '」仍是雷区词');
+  }));
+});
+
+t('关键词库每个词都有对应动作', () => {
+  const A = loadApp().__app;
+  ['A', 'B', 'C'].forEach(k => A.WLIB[k].forEach(w => {
+    assert.ok(typeof A.ACTL[w] === 'string' && A.ACTL[w].length > 0, w + ' 缺 ACTL');
+  }));
+});
+
+t('剥后缀：只剥结尾的（数字）', () => {
+  const A = loadApp().__app;
+  assert.strictEqual(A.stripDupSuffix('LDO 不动了，清算线才开始（2）'), 'LDO 不动了，清算线才开始');
+  assert.strictEqual(A.stripDupSuffix('标题（12）'), '标题');
+  // 中间的括号不动
+  assert.strictEqual(A.stripDupSuffix('看（2）个细节'), '看（2）个细节');
+});
+
+t('一键清理台账后缀', () => {
+  const A = loadApp().__app;
+  A.S.titles = ['A 这一篇标题很长（2）', 'B 这一篇标题也不短', 'C 这一篇标题够长（3）'];
+  const n = A.cleanTitleSuffixes();
+  assert.strictEqual(n, 2);
+  assert.ok(!A.S.titles.some(x => /（\d+）/.test(x)));
+});
+
+t('导入标题顺手剥后缀', () => {
+  const A = loadApp().__app;
+  A.S.titles = [];
+  const r = A.importTitles(['比特币这波走完该看什么（2）', '以太坊的手续费到底进了谁的口袋']);
+  assert.strictEqual(r.add, 2);
+  assert.strictEqual(r.fixed, 1);
+});
+
+t('骨架窗口只看最近 40 条', () => {
+  const A = loadApp().__app;
+  assert.strictEqual(typeof A.SKEL_WINDOW, 'number');
+  assert.ok(A.SKEL_WINDOW >= 20 && A.SKEL_WINDOW <= 100);
+  // 造 45 条同一个模板产出的标题，全库统计应该 45，窗口统计只到 40
+  const p = A.TITLE_PAT[0];
+  const one = p.replace(/\{c\}/g, 'BTC').replace(/\{w\}/g, '手续费').replace(/\{a\}/g, '看清');
+  const list = [];
+  for (let i = 0; i < 45; i++) list.push(one);
+  const all = A.patUsage(list).reduce((a, b) => a + b, 0);
+  const win = A.patUsage(list, A.SKEL_WINDOW).reduce((a, b) => a + b, 0);
+  assert.strictEqual(all, 45, '全库统计应为 45');
+  assert.strictEqual(win, A.SKEL_WINDOW, '窗口统计应封顶在 ' + A.SKEL_WINDOW);
+});
+
 // —— 汇总 ——
 let pass = 0, fail = 0;
 results.forEach(r => {
