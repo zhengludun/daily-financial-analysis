@@ -303,6 +303,56 @@ t('骨架窗口只看最近 40 条', () => {
   assert.strictEqual(win, A.SKEL_WINDOW, '窗口统计应封顶在 ' + A.SKEL_WINDOW);
 });
 
+
+// —— 四、重复识别不重复计分 ——
+t('同一篇稿的指纹稳定一致', () => {
+  const A = loadApp().__app;
+  const body = '$BTC 现报 90000（近 24 小时 +1.20%）。节点要抵押，作恶会被罚。';
+  assert.strictEqual(A.bodyFinger('标题A', body), A.bodyFinger('标题A', body));
+  assert.strictEqual(A.bodyFinger('标题A', body), A.bodyFinger('标题A', body.replace(/\s+/g, '')));
+});
+
+t('不同稿子指纹不同', () => {
+  const A = loadApp().__app;
+  assert.notStrictEqual(A.bodyFinger('标题A', '这是第一篇的内容，讲授权和提款'), A.bodyFinger('标题B', '这是第二篇的内容，讲滑点和深度'));
+});
+
+t('同一篇 6 小时内不会重复计分', () => {
+  const A = loadApp().__app;
+  const k = A.bodyFinger('标题A', '同样是这段正文内容');
+  A.markFailSeen(k);
+  assert.strictEqual(A.failSeenRecently(k), true);
+});
+
+t('重复识别不把边界词顶成硬禁', () => {
+  const A = loadApp().__app;
+  const body = '$BTC 现报 90000。给权限之前先想清楚，限额要自己设。';
+  const k = A.bodyFinger('测试标题', body);
+  // 第一次：给权限、限额各 +4，落在建议替换
+  A.bumpFromFail(['给权限', '限额']);
+  assert.strictEqual(A.S.risk['给权限'].lv, 1);
+  A.markFailSeen(k);
+  // 第二次同一篇：走重复分支，不再加分
+  if (!A.failSeenRecently(k)) A.bumpFromFail(['给权限', '限额']);
+  assert.strictEqual(A.S.risk['给权限'].lv, 1, '第二次不该升级');
+  assert.ok(A.S.risk['给权限'].s <= 4, '分数不该翻倍');
+});
+
+t('真重复两次才会升级（对照）', () => {
+  const A = loadApp().__app;
+  // 用不在白名单里的普通词，「吸收波动」这类白名单词被封顶在 lv1 永远不升级
+  A.bumpFromFail(['释放']);
+  assert.strictEqual(A.S.risk['释放'].lv, 1);
+  A.bumpFromFail(['释放']);
+  assert.strictEqual(A.S.risk['释放'].lv, 2, '两次不同的稿子被拦，才该升级');
+});
+
+t('指纹表有上限不无限增长', () => {
+  const A = loadApp().__app;
+  for (let i = 0; i < 80; i++) A.markFailSeen('k' + i);
+  assert.ok(Object.keys(A.S.failSeen).length <= 60);
+});
+
 // —— 汇总 ——
 let pass = 0, fail = 0;
 results.forEach(r => {

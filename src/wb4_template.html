@@ -1704,7 +1704,28 @@ async function failVision(cv){
   if(!o) throw new Error('失败页没按 JSON 返回');
   return {title:String(o.title||''),body:String(o.body||''),risk:Array.isArray(o.risk)?o.risk.map(String).filter(Boolean):[]};
 }
-/* 处理发布失败页：提取内容、风险词 +10 入库升级，返回诊断结果 */
+/* 失败稿指纹：标题 + 正文前 60 个有效字符足够区分不同稿子。
+   同一篇稿被识别两次（点两次诊断、截同一张图），分数会翻倍，
+   本来只是边界词也会被顶到硬禁——这是词库越用越脏的主因。 */
+function bodyFinger(t,body){
+  const s=String(body||'').replace(/[^\u4e00-\u9fffA-Za-z0-9$]/g,'');
+  const key=String(t||'').replace(/\s/g,'')+'|'+s.slice(0,60);
+  let h=0; for(let i=0;i<key.length;i++){ h=(h*31+key.charCodeAt(i))|0; }
+  return 'f'+(h>>>0).toString(36)+'_'+key.length;
+}
+const FAIL_SEEN_TTL=6*3600*1000;
+function failSeenRecently(k){
+  const st=S.failSeen||{};
+  return !!st[k]&&(Date.now()-st[k])<FAIL_SEEN_TTL;
+}
+function markFailSeen(k){
+  S.failSeen=S.failSeen||{};
+  S.failSeen[k]=Date.now();
+  /* 只留最近 60 条指纹，别让它无限长 */
+  const ks=Object.keys(S.failSeen);
+  if(ks.length>60){ ks.sort((a,b)=>S.failSeen[a]-S.failSeen[b]).slice(0,ks.length-60).forEach(x=>{ delete S.failSeen[x]; }); }
+}
+/* 处理发布失败页：提取内容，按分级入库；同一篇稿 6 小时内只计一次分 */
 async function handlePublishFail(){
   const iw=IMP.img.width, ih=IMP.img.height;
   const scale=Math.min(1,1200/iw);
@@ -1712,6 +1733,13 @@ async function handlePublishFail(){
   const cv=document.createElement('canvas'); cv.width=W; cv.height=H;
   cv.getContext('2d').drawImage(IMP.img,0,0,W,H);
   const got=await failVision(cv);
+  const fp=bodyFinger(got.title,got.body);
+  if(failSeenRecently(fp)){
+    return Object.assign({},got,{repeat:true,newWords:[]});
+  }
+  markFailSeen(fp);
+  const before={};
+  Object.keys(S.risk).forEach(w=>{ before[w]=S.risk[w].s; });
   /* 模型给的风险词 + 正文里匹配到的已在库词，按分级入库（高危硬禁、其余先建议替换） */
   bumpFromFail(got.risk);
   const inLib=Object.keys(S.risk).filter(w=>got.body.includes(w));
@@ -1720,7 +1748,8 @@ async function handlePublishFail(){
   const trimmed=trimHard();
   if(trimmed) logev('硬禁淘汰',{n:trimmed});
   save();
-  return got;
+  const newWords=Object.keys(S.risk).filter(w=>!(w in before));
+  return Object.assign({},got,{repeat:false,newWords:newWords});
 }
 function detectIconRows(){
   try{
@@ -2031,10 +2060,13 @@ function renderFailDiag(ov,got){
     const e=S.risk[w];
     return '<div style="display:flex;align-items:center;gap:6px;padding:6px 8px;margin-bottom:4px;background:#1a2127;border-radius:6px"><span style="flex:1">'+esc(w)+'</span>'
       +'<span class="'+(e.lv===2?'red':e.lv===1?'mut':'')+'" style="flex:0 0 auto">'+LVNAME[e.lv]+' · 分'+e.s+' · 拦'+e.fail+'</span>'
-      +(e.lv<2?'<button class="mini" data-up="'+esc(w)+'" style="flex:0 0 auto">升硬禁</button>':'')+'</div>';
+      +(e.lv<2?'<button class="mini" data-up="'+esc(w)+'" style="flex:0 0 auto">升硬禁</button>':'<button class="mini" data-dn="'+esc(w)+'" style="flex:0 0 auto">降一级</button>')
+      +'<button class="mini" data-del="'+esc(w)+'" style="flex:0 0 auto">删</button></div>';
   };
   const head=(t,n,cls)=>'<div class="xs" style="margin:8px 0 4px"><span class="'+cls+'">'+t+'</span> · '+n+' 个</div>';
-  res.innerHTML='<div class="note" style="margin-bottom:8px">检测到发布失败。只有沾金融产品语素的才直接硬禁，其余先降到建议替换，再被拦一次才升级——避免正常术语被一刀切。</div>'
+  const repeatTip=got.repeat?'<div class="note" style="margin-bottom:8px;color:#f5a623">这篇稿 6 小时内已经识别过，这次不重复加分，避免同一篇被顶成硬禁。</div>':'';
+  const newTip=(got.newWords&&got.newWords.length)?'<div class="note" style="margin-bottom:8px">本次新增 '+got.newWords.length+' 个词：'+esc(got.newWords.join('、'))+'</div>':'';
+  res.innerHTML=repeatTip+newTip+'<div class="note" style="margin-bottom:8px">检测到发布失败。只有沾金融产品语素的才直接硬禁，其余先降到建议替换，再被拦一次才升级——避免正常术语被一刀切。</div>'
    +'<div style="font-weight:600;margin-bottom:6px">'+esc(got.title)+'</div>'
    +(core.length?head('高危 · 直接硬禁',core.length,'red')+core.map(line).join(''):'')
    +(soft.length?head('边界 · 先建议替换',soft.length,'mut')+soft.map(line).join(''):'')
@@ -2043,11 +2075,23 @@ function renderFailDiag(ov,got){
    +'<div id="fdOut" class="note" style="margin-top:8px"></div>';
   ov.querySelector('#fdAuto').onclick=()=>autoReplaceFail(got);
   ov.querySelector('#fdModel').onclick=()=>modelRewriteFail(got,ov);
-  /* 被判成边界的词，你觉得确实危险可以手动提到硬禁 */
+  /* 边界词手动提硬禁；判重了的词也能一键降级或直接删掉，别让误判留在库里 */
   Array.prototype.slice.call(res.querySelectorAll('button[data-up]')).forEach(b=>{
     b.onclick=()=>{
       const w=b.getAttribute('data-up');
       if(S.risk[w]){ S.risk[w].s=Math.max(RISK_HARD,S.risk[w].s); S.risk[w].lv=2; save(); renderFailDiag(ov,got); }
+    };
+  });
+  Array.prototype.slice.call(res.querySelectorAll('button[data-dn]')).forEach(b=>{
+    b.onclick=()=>{
+      const w=b.getAttribute('data-dn');
+      if(S.risk[w]){ S.risk[w].s=Math.max(RISK_SOFT,S.risk[w].s-RISK_SOFT-1); S.risk[w].lv=riskLevelOf(S.risk[w].s); if(isWhite(w)&&S.risk[w].lv>1)S.risk[w].lv=1; save(); renderFailDiag(ov,got); }
+    };
+  });
+  Array.prototype.slice.call(res.querySelectorAll('button[data-del]')).forEach(b=>{
+    b.onclick=()=>{
+      const w=b.getAttribute('data-del');
+      delete S.risk[w]; save(); renderFailDiag(ov,got);
     };
   });
 }
