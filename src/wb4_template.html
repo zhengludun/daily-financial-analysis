@@ -298,6 +298,42 @@ const QUES={
 };
 
 function pfacts(c){return D.facts.concat(S.extraFacts||[]).filter(f=>f[0]===c)}
+/* 导入学习型素材 JSON：兼容 {facts:[[...]]} 或纯数组；校验 4 元组并按同币高相似去重 */
+const FACT_KINDS={m:1,p:1,g:1,a:1};
+function normFactRow(r){
+  if(!Array.isArray(r)||r.length<4) return null;
+  const c=String(r[0]||'').trim().toUpperCase();
+  let k=String(r[1]||'m').trim().toLowerCase();
+  const t=String(r[2]||'结构').trim().slice(0,6);
+  const x=String(r[3]||'').trim();
+  if(!c||!/^[A-Z0-9]{2,12}$/.test(c)||x.length<6) return null;
+  if(!FACT_KINDS[k]) k='m';
+  return [c,k,t,x];
+}
+function importFactsJSON(txt){
+  let data;
+  try{data=JSON.parse(txt);}catch(e){throw new Error('JSON 解析失败：'+e.message);}
+  let arr;
+  if(Array.isArray(data)) arr=data;
+  else if(data&&Array.isArray(data.facts)) arr=data.facts;
+  else if(data&&Array.isArray(data.list)) arr=data.list;
+  else throw new Error('没找到 facts 数组');
+  S.extraFacts=S.extraFacts||[];
+  const have=D.facts.concat(S.extraFacts);
+  let added=0,dup=0,bad=0;
+  const seen=new Set();
+  arr.forEach(r=>{
+    const f=normFactRow(r);
+    if(!f){bad++;return;}
+    const key=f[0]+'|'+f[3];
+    if(seen.has(key)){dup++;return;}
+    const same=have.some(h=>h[0]===f[0]&&(h[3]===f[3]||sim(h[3],f[3])>=0.85));
+    if(same){dup++;return;}
+    seen.add(key); have.push(f); S.extraFacts.push(f); added++;
+  });
+  save();
+  return {added,dup,bad,total:S.extraFacts.length};
+}
 function score(f,cat){
   const k=f[1],t=f[2];
   const kw={A:{a:6,g:4,p:2,m:1},B:{p:6,g:4,a:2,m:2},C:{m:6,p:3,g:2,a:1}}[cat];
@@ -997,8 +1033,9 @@ function pageReview(){
     <div class="list">${rows}</div>
   </div>
   <div class="card">
-    <div class="h"><div class="t"><span class="dot"></span>素材库 · ${D.facts.length+(S.extraFacts||[]).length} 条事实</div>${S.settings.key?'<button class="mini" id="exGo">模型扩写</button>':''}</div>
-    <div class="note">每条事实是一句话，模型成文时按主题抽给它当素材，再由它重新组织语言。模型新增的点会先进待审池，你点头才并入。</div>
+    <div class="h"><div class="t"><span class="dot"></span>素材库 · ${D.facts.length+(S.extraFacts||[]).length} 条事实</div><span style="display:flex;gap:6px">${S.settings.key?'<button class="mini" id="exGo">模型扩写</button>':''}<button class="mini" id="factImport">导入JSON</button></span></div>
+    <div class="note">每条事实是一句话，模型成文时按主题抽给它当素材，再由它重新组织语言。模型新增的点会先进待审池，你点头才并入；也可导入 <b>[币,类型,标签,事实]</b> 数组的 JSON。</div>
+    <input type="file" id="factFile" accept=".json,application/json" style="display:none">
     ${(S.pending||[]).length?'<div class="hr"></div>'+(S.pending||[]).map((f,i)=>'<div class="it"><div style="flex:1"><span class="pill">'+f[0]+'</span> '+esc(f[3])+'</div><button class="mini" data-pend="'+i+'">收</button></div>').join(''):''}
     <div class="hr"></div>
     <div class="h"><div class="t"><span class="dot"></span>成稿库 · ${(S.corpus||[]).length} 篇</div><button class="mini" id="cpClear">清空</button></div>
@@ -1075,6 +1112,17 @@ function pageReview_bind(){
     S.extraFacts=(S.extraFacts||[]).concat([f2]); S.pending.splice(i,1); save(); render(); toast('已并入素材库');
   });
   const eg=document.getElementById('exGo'); if(eg)eg.onclick=()=>exFacts(eg);
+  const fi=document.getElementById('factImport'), ff=document.getElementById('factFile');
+  if(fi&&ff){fi.onclick=()=>ff.click();
+    ff.onchange=e=>{const file=e.target.files[0]; if(!file)return;
+      const rd=new FileReader();
+      rd.onload=()=>{try{const r=importFactsJSON(String(rd.result));
+        toast('导入 '+r.added+' 条，跳过重复 '+r.dup+(r.bad?('，异常 '+r.bad):''));
+        render();
+      }catch(err){toast(err.message);}};
+      rd.readAsText(file); ff.value='';
+    };
+  }
   const cc=document.getElementById('cpClear'); if(cc)cc.onclick=()=>{
     if(confirm('清空成稿库？台账不受影响。')){S.corpus=[];save();render();toast('成稿库已清空')}
   };

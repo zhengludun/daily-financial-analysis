@@ -353,6 +353,55 @@ t('指纹表有上限不无限增长', () => {
   assert.ok(Object.keys(A.S.failSeen).length <= 60);
 });
 
+// —— 学习型素材 JSON 导入 ——
+t('normFactRow 校验与清洗', () => {
+  const A = loadApp().__app;
+  const f = A.normFactRow(['sol', 'x', '结构', '基础费很低，优先费另算']);
+  assert.strictEqual(f[0], 'SOL');
+  assert.strictEqual(f[1], 'm', '非法 kind 回退 m');
+  assert.strictEqual(f[3], '基础费很低，优先费另算');
+  assert.strictEqual(A.normFactRow(['BTC', 'm', '结构', '短']), null, '文本过短丢弃');
+  assert.strictEqual(A.normFactRow(['坏币!', 'm', '结构', 'xxxxxxxx']), null, '非法币名丢弃');
+  assert.strictEqual(A.normFactRow('notarray'), null);
+});
+
+t('importFactsJSON 去重/计数/兼容纯数组', () => {
+  const A = loadApp().__app;
+  const payload = { facts: [
+    ['ZEC', 'm', '安全', '查看密钥只能对账不能花费，权限分离'],
+    ['ZEC', 'm', '安全', '查看密钥只能对账不能花费，权限分离'],
+    ['BAD', 'm', '结构', '短'],
+    ['LINK', 'm', '结构', 'CCIP 按代币池和方向分别限流，额度随时间恢复'],
+  ]};
+  const r = A.importFactsJSON(JSON.stringify(payload));
+  assert.strictEqual(r.added, 2, '两条合法且不重复');
+  assert.strictEqual(r.dup, 1, '同批完全重复算 dup');
+  assert.strictEqual(r.bad, 1, '坏行算 bad');
+  assert.ok(A.pfacts('ZEC').some(f => f[3].includes('查看密钥')));
+  // 再导一次：与已入库高相似，全部跳过
+  const r2 = A.importFactsJSON(JSON.stringify([['LINK','m','结构','CCIP 按代币池和方向分别限流，额度随时间恢复']]));
+  assert.strictEqual(r2.added, 0);
+  assert.strictEqual(r2.dup, 1);
+  assert.throws(() => A.importFactsJSON('{not json'), /JSON/);
+  assert.throws(() => A.importFactsJSON(JSON.stringify({foo:1})), /facts/);
+});
+
+t('facts_learn.json 结构合法、币种在池、零静态雷区', () => {
+  const fs = require('fs'), path = require('path');
+  const A = loadApp().__app;
+  const raw = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'src', 'facts_learn.json'), 'utf8'));
+  const rows = raw.facts;
+  assert.ok(rows.length >= 30, '至少 30 条，实际 ' + rows.length);
+  const coins = new Set(A.D.coins.map(c => c.s));
+  const banned = A.D.banned || [];
+  rows.forEach(r => {
+    assert.strictEqual(r.length, 4, '必须 4 元组: ' + JSON.stringify(r));
+    assert.ok(coins.has(r[0]), '币种不在池: ' + r[0]);
+    assert.ok(['m','p','g','a'].includes(r[1]), 'kind 非法: ' + r[1]);
+    banned.forEach(w => assert.ok(!r[3].includes(w), '命中雷区「' + w + '」: ' + r[3]));
+  });
+});
+
 // —— 汇总 ——
 let pass = 0, fail = 0;
 results.forEach(r => {

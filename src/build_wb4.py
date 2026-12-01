@@ -324,6 +324,24 @@ F = [
 ("PEPE","a","安全","只拿能承受归零的份额，赚了分批走"),
 ]
 
+# 学习型增量素材：src/facts_learn.json（4 元组），与内置 F 按 (币,正文) 去重后合并
+import json as _json, os as _os
+_learn_path = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), 'facts_learn.json')
+if _os.path.exists(_learn_path):
+    _lf = _json.load(open(_learn_path, encoding='utf-8'))
+    _learn = _lf.get('facts', _lf if isinstance(_lf, list) else [])
+    _exist = {(x[0], x[3]) for x in F}
+    _added = 0
+    for _row in _learn:
+        if len(_row) != 4:
+            continue
+        _c, _k, _t, _txt = _row
+        if (_c, _txt) in _exist:
+            continue
+        F.append((str(_c), str(_k), str(_t), str(_txt)))
+        _added += 1
+    print('facts_learn merged %d/%d' % (_added, len(_learn)))
+
 REP = [('合约地址','链上地址'),('智能合约','链上程序'),('新合约','新程序'),('合约','程序'),
        ('增发','新增供应'),('通胀','供应增长'),('杠杆','借贷'),('押注','参与'),('爆仓','强平'),
        ('衍生品','规则产品'),('本金的亏','本金损失'),('玩','做'),('主力','大资金'),('洗盘','震荡'),
