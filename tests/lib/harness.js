@@ -68,7 +68,7 @@ function loadApp(opts = {}) {
   const dataExpr = opts.data ? JSON.stringify(opts.data) : realData();
   code = code.replace('const D = __DATA__;', 'const D = ' + dataExpr + ';');
   // 暴露内部变量给测试（let/const 不会自动挂到 vm context）
-  code += '\n;globalThis.__app={S,D,RT,LOG,POOL,planBatch,corpusAdd,humanABStats,HUMAN_STYLE,MIN_CHARS,MAX_CHARS,TARGET_CHARS,TRIM_TO,riskLevelOf,isWhite,bumpRisk,bumpFromFail,bumpFromLow,offsetFromHigh,isLowTraffic,hardBanned,softBanned,applyRiskReplace,applyTrafficWeights,detectPublishFail,checkArticle,getRules};';
+  code += '\n;globalThis.__app={S,D,RT,LOG,POOL,planBatch,corpusAdd,humanABStats,HUMAN_STYLE,MIN_CHARS,MAX_CHARS,TARGET_CHARS,TRIM_TO,TITLE_PAT,PAT_CAP,SKEL_CAP,patSkeleton,patUsage,titleSkeleton,titleClusters,importTitles,extractTitleList,makeTitle,sim,riskLevelOf,isWhite,bumpRisk,bumpFromFail,bumpFromLow,offsetFromHigh,isLowTraffic,hardBanned,softBanned,applyRiskReplace,applyTrafficWeights,detectPublishFail,checkArticle,getRules};';
 
   const store = makeStore();
   const sandbox = {

@@ -330,8 +330,124 @@ const TITLE_PAT=[
  '你以为在买{c}，其实在买{w}',
  '{w}没搞懂，{c}涨了也拿不住',
  '别人说的{c}，和你手里的不是一回事',
- '先看{w}，再看{c}'
+ '先看{w}，再看{c}',
+ '你的{w}，能撑到下一次{c}跳动吗',
+ '{c}回落这么久，{w}真的没事吗',
+ '这笔{c}，你算过{w}的账没有',
+ '{w}这么算，{c}你还拿得住吗',
+ '三个{c}的常见坑，{w}排第一',
+ '{w}差一点，{c}的结果差一截',
+ '{c}最贵的时候，恰恰是{w}最便宜的时候',
+ '赚{c}的钱，靠的往往不是看{c}',
+ '{w}越简单的地方，{c}越容易翻车',
+ '{c}、{w}、行情，三样缺一样都白搭',
+ '会看{c}的人多，会算{w}的人少',
+ '同样的{c}，有人赚{w}，有人倒贴',
+ '{c}是面子，{w}才是里子',
+ '别把{w}当口头禅，{c}不认这个',
+ '先别碰{c}，{w}这两笔账还没平',
+ '{c}背后那笔{w}，很多人到最后都没搞懂',
+ '{w}这件事，{c}从不说破',
+ '你为{c}熬的夜，{w}会替你还吗',
+ '你想在{c}上翻身，{w}先别塌',
+ '行情一冷，{c}的{w}就露出来了',
+ '半夜看{c}的人，都该补一补{w}',
+ '上次{c}回撤，栽在{w}上的人不少',
+ '{w}这道坎，{c}帮不了你',
+ '{c}的{w}，一句话说清',
+ '{c}的{w}，其实就三层',
+ '{c}走得快，{w}补得慢',
+ '{w}看错一次，{c}白做十次',
+ '等{c}这波走完，{w}才见分晓',
+ '{c}一天不动，{w}的账就多一天',
+ '{c}是刀，{w}是鞘',
+ '会买{c}不算本事，会算{w}才算',
+ '{c}可以等，{w}不能拖',
+ '{w}这笔糊涂账，{c}迟早要你还',
+ '都说{c}好，可{w}这关谁替你把',
+ '{c}只有一个{w}，别拿它试',
+ '{c}看价，{w}看账，两本账别混'
 ];
+/* 骨架归一：把币名、数字、时段、周X、关键词都换成占位符，剩下的就是句式骨架。
+   用来量化同质化：同骨架的标题读起来就是一个模子。 */
+/* 关键词归一名单惰性构建：WLIB/KWBYTAG/ACTL 在下面才声明，不能在这里立刻求值（TDZ） */
+let _KW_NORM=null;
+function kwNormList(){
+  if(!_KW_NORM){
+    const all=[].concat(WLIB.A,WLIB.B,WLIB.C,Object.keys(ACTL),Object.values(ACTL));
+    Object.keys(KWBYTAG).forEach(k=>{ KWBYTAG[k].forEach(x=>all.push(x)); });
+    _KW_NORM=Array.from(new Set(all)).sort((a,b)=>b.length-a.length);
+  }
+  return _KW_NORM;
+}
+function titleSkeleton(t){
+  let s=String(t||'');
+  s=s.replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/gu,'');
+  s=s.replace(/周[一二三四五六日天]/g,'#W#');
+  s=s.replace(/(凌晨|早间|上午|中午|下午|晚间|深夜|夜里|盘前|盘后|早盘|尾盘)/g,'#T#');
+  s=s.replace(/\d+(\.\d+)?(%|倍|万|亿)?/g,'#N#');
+  s=s.replace(/[A-Z]{2,6}/g,'#C#');
+  kwNormList().forEach(k=>{ s=s.split(k).join('#K#'); });
+  s=s.replace(/[\s，。、：；！？·—…"'“”‘’()（）]/g,'');
+  return s;
+}
+/* 按骨架聚类，返回 {n:出现次数, t:代表标题}，倒序 */
+function titleClusters(titles){
+  const m={};
+  (titles||[]).forEach(t=>{
+    const k=titleSkeleton(t);
+    if(!m[k]) m[k]={n:0,t:t};
+    m[k].n++;
+  });
+  return Object.keys(m).map(k=>({k:k,n:m[k].n,t:m[k].t})).sort((a,b)=>b.n-a.n);
+}
+/* 只并标题：走相似度去重，不碰台账和设置 */
+function importTitles(list){
+  S.titles=S.titles||[];
+  let add=0,skip=0,short=0;
+  (list||[]).forEach(raw=>{
+    const t=String(raw==null?'':raw).trim();
+    if(!t){ skip++; return; }
+    if(t.length<6){ short++; return; }
+    if(S.titles.some(x=>sim(x,t)>=0.25)){ skip++; return; }
+    S.titles.push(t); add++;
+  });
+  save();
+  return {add:add,skip:skip,short:short};
+}
+/* 备份文件兼容：工作台备份 / 纯字符串数组 / {titles:[...]} / {items:[...]} 都能抽出标题 */
+function extractTitleList(o){
+  const pick=x=>{
+    if(typeof x==='string') return x;
+    if(x&&typeof x==='object') return x.t||x.title||x.name||'';
+    return '';
+  };
+  if(Array.isArray(o)) return o.map(pick).filter(Boolean);
+  if(o&&typeof o==='object'){
+    if(Array.isArray(o.titles)) return o.titles.map(pick).filter(Boolean);
+    if(Array.isArray(o.items)) return o.items.map(pick).filter(Boolean);
+    if(Array.isArray(o.corpus)) return o.corpus.map(pick).filter(Boolean);
+  }
+  return [];
+}
+/* 每个模板的软配额：210 篇 / 60 模板约 3.5 次，留余量设 5，超过就换模板 */
+const PAT_CAP=5;
+/* 同一骨架最多用 1 次：字符相似度对「换两个词的同一句式」不敏感，靠骨架兜住 */
+const SKEL_CAP=1;
+/* 模板骨架：把占位符换成能被归一化的样例值，再走同一套骨架归一。
+   比抠固定片段更稳，短模板（如「先看{w}，再看{c}」）也能算准。 */
+function patSkeleton(p){
+  return titleSkeleton(String(p)
+    .replace(/\{c\}/g,'BTC')
+    .replace(/\{w\}/g,'手续费')
+    .replace(/\{a\}/g,'撤授权'));
+}
+/* 统计每个模板在历史标题里出现了几次：标题先归一成骨架，再按骨架计数匹配 */
+function patUsage(usedTitles){
+  const counts={};
+  (usedTitles||[]).forEach(t=>{ const k=titleSkeleton(t); counts[k]=(counts[k]||0)+1; });
+  return TITLE_PAT.map(p=>counts[patSkeleton(p)]||0);
+}
 const WLIB={
  A:['授权','提款','清算线','权限','滑点','止损','签名','密钥'],
  B:['手续费','解锁','回购','净值','供应','排队','成本','仓位'],
@@ -354,21 +470,48 @@ function titleHit(t,used){
 }
 function makeTitle(cat,coins,usedTitles,kw){
   const c=coins[0];
-  let best=null,bs=9;
-  for(let i=0;i<140;i++){
+  let best=null,bs=1e9,bestSk='';
+  /* 先算模板用量，用量少的模板权重高，避免骨架被平均摊满 */
+  const u=patUsage(usedTitles);
+  /* 骨架占用表：字符级相似度挡不住「同一个骨架换两个词」，这里单独做一道骨架级判据 */
+  const skelUsed={};
+  (usedTitles||[]).forEach(x=>{ const k=titleSkeleton(x); skelUsed[k]=(skelUsed[k]||0)+1; });
+  const pickPat=()=>{
+    for(let k=0;k<12;k++){
+      const ws=TITLE_PAT.map((_,i)=>u[i]>=PAT_CAP?0:1/(u[i]+1));
+      const tot=ws.reduce((a,b)=>a+b,0);
+      if(tot<=0) return -1;
+      let r=Math.random()*tot;
+      for(let i=0;i<ws.length;i++){ r-=ws[i]; if(r<=0) return i; }
+    }
+    return -1;
+  };
+  for(let i=0;i<180;i++){
     /* 每轮重新随机模板、关键词、动作，把候选空间撑开；传入的 kw 只在首轮使用 */
     const w=(kw&&i===0)?kw:WLIB[cat][Math.floor(Math.random()*WLIB[cat].length)];
     const a=ACTL[w]||'动手';
-    const p=TITLE_PAT[Math.floor(Math.random()*TITLE_PAT.length)];
+    const pi=pickPat();
+    /* 模板全到配额时退回随机，靠下面的相似度阈值兜底 */
+    const p=TITLE_PAT[pi>=0?pi:Math.floor(Math.random()*TITLE_PAT.length)];
     let t=p.replace(/\{c\}/g,' '+c+' ').replace(/\{w\}/g,' '+w+' ').replace(/\{a\}/g,' '+a+' ')
-      .replace(/\s+/g,' ').replace(/ ([，。、：；！？])/g,'$1').trim();
+      .replace(/\s+/g,' ')
+      /* 标点两侧的空格清掉，再把中文之间的空格收紧；英文币名两侧留一个空格才好看 */
+      .replace(/\s*([，。、：；！？])\s*/g,'$1');
+    for(let k=0;k<5;k++) t=t.replace(/([\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])/g,'$1');
+    t=t.trim();
+    const sk=titleSkeleton(t);
+    const skN=skelUsed[sk]||0;
     const mx=(usedTitles||[]).reduce((m,x)=>Math.max(m,sim(x,t)),0);
-    if(mx<TITLE_BAN_SIM) return t;
-    if(mx<bs){bs=mx;best=t;}
+    /* 两道关同时过才算合格：字符不够像，且这个骨架还没被用过 */
+    if(mx<TITLE_BAN_SIM&&skN<SKEL_CAP){ skelUsed[sk]=skN+1; if(pi>=0) u[pi]++; return t; }
+    /* 备选按「骨架用了几次」优先，其次才看字符相似度 */
+    const score=skN*1000+mx;
+    if(score<bs){bs=score;best=t;bestSk=sk;}
   }
-  /* 兜底：140 次都命中时，加递增序号保证物理唯一。这里用精确相等判定（不能再用相似度，
-     否则加后缀仍高相似会无限循环），序号必然能找到一个不存在的，保证退出 */
+  /* 兜底：180 次都找不到全新骨架时，用骨架用得最少的备选，再加序号保证物理唯一。
+     这里用精确相等判定（不能再用相似度，否则加后缀仍高相似会无限循环） */
   const base=best||(c+' 的 '+(kw||'这笔账')+'，你算过吗');
+  if(bestSk) skelUsed[bestSk]=(skelUsed[bestSk]||0)+1;
   const normSet=new Set((usedTitles||[]).map(x=>norm(x)));
   let n=2,t=base+'（'+n+'）';
   while(normSet.has(norm(t))){ n++; t=base+'（'+n+'）'; }
@@ -902,8 +1045,24 @@ function pageSet(){
     <div id="stSelfOut" class="note" style="display:none;white-space:pre-wrap;margin-top:6px"></div>
     <div class="tip">跑一遍内置用例，不联网、不动你的数据，一两秒出结果。</div>
     <input type="file" id="stFile" accept="application/json" hidden>
+    <div class="row" style="margin-top:8px"><label class="btn btn2" for="stTitleFile" style="text-align:center;line-height:1.5">只导入标题</label></div>
+    <div id="stTitleOut" class="note" style="display:none;white-space:pre-wrap;margin-top:6px"></div>
+    <div class="tip">只并标题、不动台账和设置。工作台备份、纯标题数组、{titles:[...]} 三种格式都认，相似度超 0.25 的当重复丢掉，导完告诉你净增几条。</div>
+    <input type="file" id="stTitleFile" accept="application/json" hidden>
     <div class="row" style="margin-top:8px"><button class="btn btn3" id="stClear">清空本机数据</button></div>
     <div class="note" style="margin-top:8px">数据只在这台设备的浏览器里，换设备用备份文件搬。币池 ${POOL.length} 个自动轮换，OKB / RE 不进自动池。</div>
+  </div>
+  <div class="card">
+    <div class="h"><div class="t"><span class="dot"></span>标题同质化诊断</div><div class="xs mut">${S.titles.length} 条 / ${TITLE_PAT.length} 个模板</div></div>
+    ${(function(){
+      const cl=titleClusters(S.titles);
+      const dup=cl.filter(x=>x.n>=3);
+      const top=cl.slice(0,6);
+      const dupN=cl.filter(x=>x.n>=2).reduce((a,x)=>a+x.n-1,0);
+      return '<div class="note" style="margin-bottom:8px">按句式骨架聚类，同骨架的标题算一个模子。当前有 <b>'+dupN+'</b> 条属于重复骨架，重灾区 '+dup.length+' 个。</div>'
+        + top.map(x=>'<div class="tl"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:62%">'+esc(x.k.slice(0,18)||x.t.slice(0,18))+'</span><span class="v '+(x.n>=5?'warn':'mut')+'">'+x.n+' 次</span></div>').join('')
+        + '<div class="tip">模板池已扩到 '+TITLE_PAT.length+' 个，每个模板最多用 '+PAT_CAP+' 次，超了自动换骨架。老标题里的重复骨架建议在复盘页删掉，或导一批新标题进来稀释。</div>';
+    })()}
   </div>
   <div class="card">
     <div class="h"><div class="t"><span class="dot"></span>风险词权重（自动学习）</div><div class="xs mut">${Object.keys(S.risk).length} 词</div></div>
@@ -997,6 +1156,28 @@ function pageSet_bind(){
         toast('已恢复：'+S.posts.length+' 篇台账、'+S.titles.length+' 条标题');
         render();
       }catch(e2){ toast('导入失败：'+((e2&&e2.message)||'解析不了这个文件')) }
+    };
+    r.onerror=()=>toast('这个文件读不出来');
+    r.readAsText(f);
+  };
+  /* 只导入标题：抽出标题走相似度去重，不覆盖台账和设置 */
+  const tf=document.getElementById('stTitleFile'); if(tf)tf.onchange=e=>{
+    const f=e.target.files[0]; if(!f)return;
+    const out=document.getElementById('stTitleOut');
+    const r=new FileReader();
+    r.onload=()=>{
+      let o=null;
+      try{ o=JSON.parse(r.result); }
+      catch(err){ toast('不是合法 JSON'); if(out){out.style.display='block';out.textContent='解析失败：'+((err&&err.message)||'文件格式不对');} return; }
+      const list=extractTitleList(o);
+      if(!list.length){ toast('没从文件里找到标题'); if(out){out.style.display='block';out.textContent='文件里没有 titles 数组，也没有字符串列表。支持工作台备份、纯标题数组、{titles:[...]} 三种格式。';} return; }
+      const st=importTitles(list);
+      const msg='文件里 '+list.length+' 条 → 净增 '+st.add+' 条，跳过 '+st.skip+' 条重复'+(st.short?'，忽略 '+st.short+' 条过短':'')+'。标题库现在 '+S.titles.length+' 条。';
+      toast('净增 '+st.add+' 条新标题');
+      /* render 会重建 DOM，结果要写回重建后的元素 */
+      render();
+      const out2=document.getElementById('stTitleOut');
+      if(out2){ out2.style.display='block'; out2.textContent=msg; }
     };
     r.onerror=()=>toast('这个文件读不出来');
     r.readAsText(f);

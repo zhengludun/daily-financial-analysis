@@ -1,0 +1,161 @@
+'use strict';
+/* 标题治理测试：模板池扩容、骨架判据、标题导入、同质化诊断。不触网。
+   运行：node --test tests/title.test.js */
+const { describe, it, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const { loadApp } = require('./lib/harness');
+
+describe('模板池与骨架配额', () => {
+  let A;
+  beforeEach(() => { A = loadApp().__app; });
+
+  it('模板池至少 60 个，且每个都含 {c} 或 {w} 占位符', () => {
+    assert.ok(A.TITLE_PAT.length >= 60, '模板数 ' + A.TITLE_PAT.length);
+    assert.ok(A.TITLE_PAT.every(p => p.includes('{c}') || p.includes('{w}')));
+  });
+
+  it('模板之间不重复', () => {
+    assert.equal(new Set(A.TITLE_PAT).size, A.TITLE_PAT.length);
+  });
+
+  it('不再包含雷区词', () => {
+    const bad = ['衍生品', '通胀', '增发', '合约', '杠杆', '爆仓', '押注', '赌', '彩票', '梭哈', '主力', '洗盘', '筹码', '盯死', '悄悄', '埋伏', '避险'];
+    A.TITLE_PAT.forEach(p => {
+      bad.forEach(w => assert.ok(!p.includes(w), '模板含雷区词 ' + w + '：' + p));
+    });
+  });
+
+  it('每个模板都能算出骨架，用于反推用量', () => {
+    A.TITLE_PAT.forEach(p => {
+      const sk = A.patSkeleton(p);
+      assert.ok(sk && sk.length >= 3, '骨架太短：' + p);
+    });
+  });
+
+  it('模板骨架各不相同，不会互相混淆统计', () => {
+    const sks = A.TITLE_PAT.map(p => A.patSkeleton(p));
+    assert.equal(new Set(sks).size, sks.length);
+  });
+
+  it('连开 3 批共 30 条标题，骨架不重复、互不相同', () => {
+    const all = [];
+    for (let b = 0; b < 3; b++) {
+      A.planBatch(10).forEach(x => { all.push(x.title); A.S.titles.push(x.title); });
+    }
+    assert.equal(new Set(all).size, all.length, '标题有重复');
+    const cl = A.titleClusters(all);
+    const dup = cl.filter(x => x.n >= 2);
+    assert.equal(dup.length, 0, '仍有重复骨架：' + JSON.stringify(dup.slice(0, 3)));
+  });
+
+  it('新标题与历史库的相似度都在阈值以下', () => {
+    const base = A.S.titles.slice();
+    const items = A.planBatch(10);
+    items.forEach(it => {
+      const mx = Math.max(...base.map(h => A.sim(h, it.title)));
+      assert.ok(mx < 0.22, '撞历史库 ' + mx.toFixed(2) + '：' + it.title);
+    });
+  });
+
+  it('标题排版干净：中文之间和标点两侧没有多余空格', () => {
+    const items = A.planBatch(20);
+    items.forEach(it => {
+      assert.ok(!/[，。、：；！？]\s/.test(it.title), '标点后有空格：' + it.title);
+      assert.ok(!/[\u4e00-\u9fff]\s+[\u4e00-\u9fff]/.test(it.title), '中文间有空格：' + it.title);
+      assert.equal(it.title, it.title.trim());
+    });
+  });
+});
+
+describe('骨架归一与聚类', () => {
+  let A;
+  beforeEach(() => { A = loadApp().__app; });
+
+  it('币名、数字、时段、周X 都归一成占位符', () => {
+    const sk = A.titleSkeleton('🌙 周日凌晨三个币：NEAR暴涨15%，大饼稳，LINK跟');
+    assert.ok(!sk.includes('NEAR'));
+    assert.ok(!sk.includes('15'));
+    assert.ok(sk.includes('#C#'));
+    assert.ok(sk.includes('#N#'));
+    assert.ok(sk.includes('#T#'));
+    assert.ok(sk.includes('#W#'));
+  });
+
+  it('同一个骨架换币名和关键词，归一后相同', () => {
+    assert.equal(
+      A.titleSkeleton('这笔 DOGE，你算过流通的账没有'),
+      A.titleSkeleton('这笔 WLD，你算过授权的账没有')
+    );
+  });
+
+  it('不同骨架归一后不同', () => {
+    assert.notEqual(
+      A.titleSkeleton('你手里的 BTC，机制到底算谁的'),
+      A.titleSkeleton('先看机制，再看 BTC')
+    );
+  });
+
+  it('聚类按出现次数倒序返回', () => {
+    const cl = A.titleClusters(['这笔 A1，你算过流通的账没有', '这笔 B2，你算过授权的账没有', '完全不同的标题结构在这里']);
+    assert.ok(cl[0].n >= cl[1].n);
+  });
+});
+
+describe('只导入标题', () => {
+  let A;
+  beforeEach(() => { A = loadApp().__app; });
+
+  it('工作台备份格式能抽出 titles', () => {
+    const list = A.extractTitleList({ posts: [{ t: 'x' }], titles: ['标题甲', '标题乙'], settings: {} });
+    assert.equal(list.length, 2);
+    assert.equal(list.join('|'), '标题甲|标题乙');
+  });
+
+  it('纯字符串数组能抽出', () => {
+    const list = A.extractTitleList(['标题甲', '标题乙']);
+    assert.equal(list.length, 2);
+    assert.equal(list.join('|'), '标题甲|标题乙');
+  });
+
+  it('{titles:[{t:...}]} 对象数组也能抽出', () => {
+    const list = A.extractTitleList({ titles: [{ t: '标题甲' }, { title: '标题乙' }] });
+    assert.equal(list.length, 2);
+    assert.equal(list.join('|'), '标题甲|标题乙');
+  });
+
+  it('认不出的格式返回空数组，不报错', () => {
+    assert.equal(A.extractTitleList({ foo: 1 }).length, 0);
+    assert.equal(A.extractTitleList(null).length, 0);
+    assert.equal(A.extractTitleList('随便一个字符串').length, 0);
+  });
+
+  it('导入只并标题，不碰台账和设置', () => {
+    const postsBefore = JSON.stringify(A.S.posts);
+    const keyBefore = A.S.settings.key;
+    A.importTitles(['一个全新的标题结构测试用']);
+    assert.equal(JSON.stringify(A.S.posts), postsBefore, '台账被改了');
+    assert.equal(A.S.settings.key, keyBefore, '设置被改了');
+  });
+
+  it('重复的标题被跳过，不重复入库', () => {
+    const before = A.S.titles.length;
+    const exist = A.S.titles[0];
+    const st = A.importTitles([exist]);
+    assert.equal(st.add, 0);
+    assert.equal(st.skip, 1);
+    assert.equal(A.S.titles.length, before);
+  });
+
+  it('过短的标题被忽略', () => {
+    const st = A.importTitles(['短', '这是一个足够长的新标题测试']);
+    assert.equal(st.short, 1);
+    assert.equal(st.add, 1);
+  });
+
+  it('导入后标题库确实变长，且新标题可用于后续查重', () => {
+    const before = A.S.titles.length;
+    const st = A.importTitles(['这条标题足够长而且之前绝对没有出现过']);
+    assert.equal(st.add, 1);
+    assert.equal(A.S.titles.length, before + 1);
+  });
+});
