@@ -633,6 +633,12 @@ function kwFor(c,cat){
   return arr[Math.floor(Math.random()*arr.length)];
 }
 const TITLE_BAN_SIM=0.22;
+/* 字面相似度只对最近这么多条从严：标题库攒到 300+ 后，若仍对全库按 0.22 取最大值，
+   短标题共享的模板词会让几乎所有随机候选都超标，180 次全灭后只能走写死兜底，
+   于是几十条全是「X 的 Y，你算过吗」。老标题不该永久封死字面组合。 */
+const TITLE_SIM_WINDOW=50;
+/* 全库只拦真正的换皮重复：相似度高到这个程度，哪怕是很早以前发过的也避开 */
+const TITLE_DUP_SIM=0.5;
 /* 硬黑名单判定：候选与任一历史/本批标题相似度达阈值即弃，完全相同必拦 */
 function titleHit(t,used){
   const list=used||[];
@@ -641,13 +647,18 @@ function titleHit(t,used){
 }
 function makeTitle(cat,coins,usedTitles,kw){
   const c=coins[0];
-  let best=null,bestMx=1e9,bestSk='';
+  const all=usedTitles||[];
+  const recent=all.slice(-TITLE_SIM_WINDOW);
+  const maxSim=(list,t)=>{let m=0;for(let i=0;i<list.length;i++){const s=sim(list[i],t);if(s>m)m=s;}return m;};
+  /* 次优候选：严格条件全灭时，在「不构成全库硬重复」的候选里选骨架最新、近期最不像的，
+     而不是直接放弃再走写死兜底（否则几十条全是同一句式） */
+  let best=null,bestCost=1e9;
   /* 先算模板用量，用量少的模板权重高；只看最近窗口，别让老台账把配额吃空 */
-  const u=patUsage(usedTitles,SKEL_WINDOW);
+  const u=patUsage(all,SKEL_WINDOW);
   /* 骨架占用表：字符级相似度挡不住「同一个骨架换两个词」，这里单独做一道骨架级判据。
    同样只看最近 SKEL_WINDOW 条，老标题不再永久占用骨架 */
   const skelUsed={};
-  (usedTitles||[]).slice(-SKEL_WINDOW).forEach(x=>{ const k=titleSkeleton(x); skelUsed[k]=(skelUsed[k]||0)+1; });
+  all.slice(-SKEL_WINDOW).forEach(x=>{ const k=titleSkeleton(x); skelUsed[k]=(skelUsed[k]||0)+1; });
   /* 标题也要过雷区：关键词库里夹带的高危/雷区词，绝不能进标题 */
   const badWord=t=>riskCoreHit(t)||minefieldHit(t);
   const pickPat=()=>{
@@ -676,17 +687,28 @@ function makeTitle(cat,coins,usedTitles,kw){
     if(badWord(t)) continue;
     const sk=titleSkeleton(t);
     const skN=skelUsed[sk]||0;
-    const mx=(usedTitles||[]).reduce((m,x)=>Math.max(m,sim(x,t)),0);
-    /* 两道关同时过才算合格：字符不够像，且最近窗口里这个骨架还没用过 */
-    if(mx<TITLE_BAN_SIM&&skN<SKEL_CAP){ skelUsed[sk]=skN+1; if(pi>=0) u[pi]++; return t; }
-    /* 骨架撞了但字面足够不像的，先留作候选：允许句式复用，但不允许字面雷同 */
-    if(mx<TITLE_BAN_SIM&&mx<bestMx){ bestMx=mx; best=t; bestSk=sk; }
+    const mxR=maxSim(recent,t);
+    const mxF=maxSim(all,t);
+    const hardDup=mxF>=TITLE_DUP_SIM;
+    /* 严格合格：近期字面不太像 + 对全库不构成换皮重复 + 最近窗口这个骨架还没用过 */
+    if(!hardDup&&mxR<TITLE_BAN_SIM&&skN<SKEL_CAP){ skelUsed[sk]=skN+1; if(pi>=0) u[pi]++; return t; }
+    /* 次优：只要不是全库高度雷同就留档；代价优先压骨架复用，其次压近期相似度 */
+    if(!hardDup){
+      const cost=skN*2+mxR;
+      if(cost<bestCost){ bestCost=cost; best=t; }
+    }
   }
-  /* 兜底：绝不再加「（2）」这种序号。
-     加序号等于自己造一个重复标题，平台和读者都看得出来，还把台账搞脏。
-     宁可用字面相似度最低的候选（骨架可复用、用词不同），也不物理加尾巴。 */
+  /* 严格轮没命中：返回代价最低的候选（句式和用词已尽量错开），不再返回写死的同一句。 */
   if(best) return best;
-  return c+' 的 '+(kw||'这笔账')+'，你算过吗';
+  /* 极端兜底：随机候选全都撞全库高相似（60 模板 × 多组词，正常不会到这），
+     选最近窗口用量最低的模板造一条，也比几十条「你算过吗」强；同样过雷区词与空格清理。 */
+  let fi=0; for(let k=1;k<TITLE_PAT.length;k++){ if((u[k]||0)<(u[fi]||0)) fi=k; }
+  const w2=WLIB[cat][Math.floor(Math.random()*WLIB[cat].length)];
+  const a2=ACTL[w2]||'动手';
+  let t2=TITLE_PAT[fi].replace(/\{c\}/g,' '+c+' ').replace(/\{w\}/g,' '+w2+' ').replace(/\{a\}/g,' '+a2+' ')
+    .replace(/\s+/g,' ').replace(/\s*([，。、：；！？])\s*/g,'$1');
+  for(let k=0;k<5;k++) t2=t2.replace(/([\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])/g,'$1');
+  return t2.trim();
 }
 
 /* 排片 */
@@ -779,7 +801,8 @@ function checkArticle(a,prev){
   const win={}; const rec=recentCoins(10); rec.forEach(x=>win[x]=(win[x]||0)+1);
   const over=a.coins.filter(x=>(win[x]||0)>=3);
   const ov=prev?prev.coins.filter(x=>a.coins.includes(x)).length:0;
-  const tsim=S.titles.some(t=>sim(t,a.title)>=0.25);
+  const tsim=S.titles.slice(-TITLE_SIM_WINDOW).some(t=>sim(t,a.title)>=TITLE_BAN_SIM+0.03)
+    ||S.titles.some(t=>sim(t,a.title)>=TITLE_DUP_SIM);
   return {
     chars:c,charOK:c>=MIN_CHARS&&c<=MAX_CHARS,dollar:ds.length,dollarOK:ds.length===3,
     ban,banOK:ban.length===0,soft,die,dieOK:die<=1,

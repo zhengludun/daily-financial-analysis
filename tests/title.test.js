@@ -159,3 +159,38 @@ describe('只导入标题', () => {
     assert.equal(A.S.titles.length, before + 1);
   });
 });
+
+describe('大标题库下不再收敛到同一句兜底（v4.10.1 回归）', () => {
+  it('相似度分两档：近期从严、全库只拦高度雷同', () => {
+    const A = loadApp().__app;
+    assert.ok(A.TITLE_SIM_WINDOW >= 40);
+    assert.ok(A.TITLE_DUP_SIM > A.TITLE_BAN_SIM, '全库硬重复阈值应高于近期阈值');
+  });
+
+  it('300 条历史库连开 40 条：无写死兜底、字面高度多样、无序号后缀', () => {
+    const A = loadApp().__app;
+    const cats = ['A', 'B', 'C'];
+    const coins = ['BTC', 'ETH', 'SOL', 'UNI', 'ZEC', 'BEAT', 'BICO', 'ENA', 'NEAR', 'LINK'];
+    const used = [];
+    for (let i = 0; i < 300; i++) {
+      const p = A.TITLE_PAT[i % A.TITLE_PAT.length];
+      const w = A.WLIB[cats[i % 3]][i % A.WLIB[cats[i % 3]].length];
+      const c = coins[i % coins.length];
+      used.push(p.replace(/\{c\}/g, c).replace(/\{w\}/g, w).replace(/\{a\}/g, '动手'));
+    }
+    const got = [];
+    for (let i = 0; i < 40; i++) {
+      const t = A.makeTitle(cats[i % 3], [coins[i % coins.length], 'ETH', 'SOL'], used, undefined);
+      assert.ok(t && t.length >= 6, '标题非空');
+      assert.ok(!/（\d+）$/.test(t), '不带序号后缀: ' + t);
+      assert.ok(!t.includes('你算过吗'), '不再收敛到你算过吗: ' + t);
+      got.push(t);
+      used.push(t);
+    }
+    assert.ok(new Set(got).size >= 30, '40 条至少 30 条字面不同，实际 ' + new Set(got).size);
+    // 最近窗口内骨架不应大面积重复
+    const sk = got.slice(-40).map(t => A.titleSkeleton(t));
+    const uniq = new Set(sk).size;
+    assert.ok(uniq >= 20, '最近生成骨架至少 20 种，实际 ' + uniq);
+  });
+});
