@@ -437,20 +437,32 @@ function addFact(body,coins,tried){
 }
 function assemble(cat,coins,batchUsed){
   let body=buildBody(cat,coins,5,4,batchUsed);
-  for(let k=0;k<14;k++){
+  /* 接受区间必须与校验一致：checkArticle 要求 400-450，这里收到 448 留余量。
+     超长时删最长的非价格句，$ 注脚和结尾问句整段保留，不能为压字数破坏 3 个标签。 */
+  for(let k=0;k<20;k++){
     const c=chars(body);
-    if(c>=412&&c<=478) break;
-    if(c<412){
+    if(c>=MIN_CHARS&&c<=448) break;
+    if(c<MIN_CHARS){
       const nb=addFact(body,coins);
       if(!nb) break;
       body=nb;
-    }else{
-      const parts=body.split('\n\n'); const q=parts[3]||''; const ps=parts.slice(0,3);
-      let bi=0,bl=0; ps.forEach((p,i)=>{const n2=splitSents(p).length; if(n2>bl){bl=n2;bi=i}});
-      const ss=splitSents(ps[bi]); if(ss.length<=3) break;
-      ss.splice(1,1); ps[bi]=ss.join('');
-      body=ps.join('\n\n')+'\n\n'+q;
+      continue;
     }
+    const parts=body.split('\n\n');
+    const q=parts.slice(3).join('\n\n');
+    const ps=parts.slice(0,3);
+    let ti=-1,pi=-1,bestLen=0;
+    ps.forEach((p,idx)=>{
+      splitSents(p).forEach((s,si)=>{
+        if(s.includes('$')||s.trim().length<10) return;
+        if(s.length>bestLen){ bestLen=s.length; pi=idx; ti=si; }
+      });
+    });
+    if(pi<0) break;
+    const ss=splitSents(ps[pi]);
+    ss.splice(ti,1);
+    ps[pi]=ss.join('');
+    body=ps.join('\n\n')+(q?('\n\n'+q):'');
   }
   return body;
 }
@@ -514,7 +526,10 @@ const TITLE_PAT=[
  '{w}这笔糊涂账，{c}迟早要你还',
  '都说{c}好，可{w}这关谁替你把',
  '{c}只有一个{w}，别拿它试',
- '{c}看价，{w}看账，两本账别混'
+ '{c}看价，{w}看账，两本账别混',
+ /* 数据验证过的高点击口语句式：收编进池统一受配额/相似度管理，再由 PROVEN_* 给有限倾斜，
+    不再当写死兜底（旧逻辑曾让它几十条刷屏），也不一刀切掉。 */
+ '{c}的{w}，你算过吗'
 ];
 /* 骨架归一：把币名、数字、时段、周X、关键词都换成占位符，剩下的就是句式骨架。
    用来量化同质化：同骨架的标题读起来就是一个模子。 */
@@ -639,6 +654,13 @@ const TITLE_BAN_SIM=0.22;
 const TITLE_SIM_WINDOW=50;
 /* 全库只拦真正的换皮重复：相似度高到这个程度，哪怕是很早以前发过的也避开 */
 const TITLE_DUP_SIM=0.5;
+/* 经验证流量偏上的句式（如「X 的 Y，你算过吗」）：随机权重给有限加成让它保留存在感，
+   但最近窗口内硬顶 PROVEN_CAP 次、且不许与上一条同骨架，避免从刷屏变成另一种同质。 */
+const PROVEN_CAP=3;
+const PROVEN_BOOST=4;
+const PROVEN_PATS=['{c}的{w}，你算过吗'];
+let _PROVEN_SK=null;
+function provenSkels(){ if(!_PROVEN_SK)_PROVEN_SK=new Set(PROVEN_PATS.map(patSkeleton)); return _PROVEN_SK; }
 /* 硬黑名单判定：候选与任一历史/本批标题相似度达阈值即弃，完全相同必拦 */
 function titleHit(t,used){
   const list=used||[];
@@ -655,6 +677,10 @@ function makeTitle(cat,coins,usedTitles,kw){
   let best=null,bestCost=1e9;
   /* 先算模板用量，用量少的模板权重高；只看最近窗口，别让老台账把配额吃空 */
   const u=patUsage(all,SKEL_WINDOW);
+  const patSk=TITLE_PAT.map(patSkeleton);
+  const prov=provenSkels();
+  /* 上一条的骨架：任何模板都不许相邻连发同一句式，高流量句式也不例外 */
+  const lastSk=all.length?titleSkeleton(all[all.length-1]):'';
   /* 骨架占用表：字符级相似度挡不住「同一个骨架换两个词」，这里单独做一道骨架级判据。
    同样只看最近 SKEL_WINDOW 条，老标题不再永久占用骨架 */
   const skelUsed={};
@@ -663,7 +689,11 @@ function makeTitle(cat,coins,usedTitles,kw){
   const badWord=t=>riskCoreHit(t)||minefieldHit(t);
   const pickPat=()=>{
     for(let k=0;k<12;k++){
-      const ws=TITLE_PAT.map((_,i)=>u[i]>=PAT_CAP?0:1/(u[i]+1));
+      const ws=TITLE_PAT.map((p,i)=>{
+        if(u[i]>=PAT_CAP) return 0;
+        /* 验证过的高流量句式给有限权重加成；用得越多 u 越大，权重自然回落，不会垄断 */
+        return 1/(u[i]+1)*(prov.has(patSk[i])?PROVEN_BOOST:1);
+      });
       const tot=ws.reduce((a,b)=>a+b,0);
       if(tot<=0) return -1;
       let r=Math.random()*tot;
@@ -686,15 +716,19 @@ function makeTitle(cat,coins,usedTitles,kw){
     t=t.trim();
     if(badWord(t)) continue;
     const sk=titleSkeleton(t);
+    if(sk===lastSk) continue;
     const skN=skelUsed[sk]||0;
     const mxR=maxSim(recent,t);
     const mxF=maxSim(all,t);
     const hardDup=mxF>=TITLE_DUP_SIM;
-    /* 严格合格：近期字面不太像 + 对全库不构成换皮重复 + 最近窗口这个骨架还没用过 */
-    if(!hardDup&&mxR<TITLE_BAN_SIM&&skN<SKEL_CAP){ skelUsed[sk]=skN+1; if(pi>=0) u[pi]++; return t; }
-    /* 次优：只要不是全库高度雷同就留档；代价优先压骨架复用，其次压近期相似度 */
+    /* 严格合格：近期字面不太像 + 对全库不构成换皮重复 + 窗口内骨架未超配额
+       （验证句式配额 PROVEN_CAP 略宽，其余 SKEL_CAP=1） */
+    const cap=prov.has(sk)?PROVEN_CAP:SKEL_CAP;
+    if(!hardDup&&mxR<TITLE_BAN_SIM&&skN<cap){ skelUsed[sk]=skN+1; if(pi>=0) u[pi]++; return t; }
+    /* 次优：只要不是全库高度雷同就留档；代价先保近期字面不撞，再压骨架复用，最后比相似度，
+       避免为了躲骨架选一条近期读起来很像的，导致校验飘红 */
     if(!hardDup){
-      const cost=skN*2+mxR;
+      const cost=(mxR>=TITLE_BAN_SIM?100:0)+skN*2+mxR;
       if(cost<bestCost){ bestCost=cost; best=t; }
     }
   }

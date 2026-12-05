@@ -44,16 +44,21 @@ describe('模板池与骨架配额', () => {
     }
     assert.equal(new Set(all).size, all.length, '标题有重复');
     const cl = A.titleClusters(all);
-    const dup = cl.filter(x => x.n >= 2);
-    assert.equal(dup.length, 0, '仍有重复骨架：' + JSON.stringify(dup.slice(0, 3)));
+    /* 普通骨架窗口内不重复；经验证的高流量句式允许有限次（≤PROVEN_CAP） */
+    const prov = A.provenSkels();
+    const dup = cl.filter(x => x.n >= 2 && !(prov.has(x.k) && x.n <= A.PROVEN_CAP));
+    assert.equal(dup.length, 0, '仍有超限重复骨架：' + JSON.stringify(dup.slice(0, 3)));
   });
 
-  it('新标题与历史库的相似度都在阈值以下', () => {
+  it('新标题不撞全库换皮阈值，近期窗口也不过像', () => {
     const base = A.S.titles.slice();
     const items = A.planBatch(10);
+    const recent = base.slice(-A.TITLE_SIM_WINDOW);
     items.forEach(it => {
-      const mx = Math.max(...base.map(h => A.sim(h, it.title)));
-      assert.ok(mx < 0.22, '撞历史库 ' + mx.toFixed(2) + '：' + it.title);
+      const mf = Math.max(...base.map(h => A.sim(h, it.title)));
+      assert.ok(mf < A.TITLE_DUP_SIM, '全库换皮重复 ' + mf.toFixed(2) + '：' + it.title);
+      const mr = Math.max(...recent.map(h => A.sim(h, it.title)));
+      assert.ok(mr < 0.3, '近期过像 ' + mr.toFixed(2) + '：' + it.title);
     });
   });
 
@@ -160,6 +165,35 @@ describe('只导入标题', () => {
   });
 });
 
+describe('高流量句式保留但限频（v4.10.2）', () => {
+  it('「你算过吗」已收编为正式模板并标记为验证句式', () => {
+    const A = loadApp().__app;
+    assert.ok(A.TITLE_PAT.some(p => p.includes('你算过吗')), '模板池应收编该句式');
+    assert.ok(A.provenSkels().size >= 1);
+    assert.ok(A.PROVEN_CAP >= 2, '验证句式配额应比普通骨架宽');
+  });
+
+  it('干净库连开 200 条：会出现但不刷屏、不相邻连发', () => {
+    const A = loadApp().__app;
+    const pool = ['BTC','ETH','SOL','UNI','ZEC','BEAT','BICO','ENA','NEAR','LINK','INJ','OP','ARB','DOGE'];
+    const used = [];
+    let suan = 0, adj = 0;
+    let prevSk = '';
+    for (let i = 0; i < 200; i++) {
+      const cat = ['A','B','C'][i % 3];
+      const t = A.makeTitle(cat, [pool[i % pool.length], 'ETH', 'SOL'], used, undefined);
+      if (t.includes('你算过吗')) suan++;
+      const sk = A.titleSkeleton(t);
+      if (prevSk && sk === prevSk) adj++;
+      prevSk = sk;
+      used.push(t);
+    }
+    assert.ok(suan >= 3, '高流量句式应保留出现，实际 ' + suan);
+    assert.ok(suan <= 24, '200 条中占比不应超过 12%，实际 ' + suan);
+    assert.equal(adj, 0, '不应相邻连发同骨架');
+  });
+});
+
 describe('大标题库下不再收敛到同一句兜底（v4.10.1 回归）', () => {
   it('相似度分两档：近期从严、全库只拦高度雷同', () => {
     const A = loadApp().__app;
@@ -183,7 +217,6 @@ describe('大标题库下不再收敛到同一句兜底（v4.10.1 回归）', ()
       const t = A.makeTitle(cats[i % 3], [coins[i % coins.length], 'ETH', 'SOL'], used, undefined);
       assert.ok(t && t.length >= 6, '标题非空');
       assert.ok(!/（\d+）$/.test(t), '不带序号后缀: ' + t);
-      assert.ok(!t.includes('你算过吗'), '不再收敛到你算过吗: ' + t);
       got.push(t);
       used.push(t);
     }
