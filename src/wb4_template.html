@@ -583,6 +583,122 @@ const TITLE_PAT=[
   '{w}撑不起，{c}的估值就是空的',
   '{c}的价格，{w}先说话',
 ];
+/* 模板的叙事意图：A 避坑/资产安全、B 机制/成本/供应、C 结构/对比估值。
+   多标签即多池通用；选标题时先从本篇 cat 对应的池里挑，再从全池兜底，
+   避免「避坑选题套机制模板」这种语义错配。 */
+const PAT_INTENT={
+ '你在{c}上这一步，可能已经做反了':'A',
+ '{c}一波动，你的{w}就先露馅':'ABC',
+ '先别急着{a}，{w}还没走完':'ABC',
+ '你以为{w}是小事，其实它决定你的结局':'C',
+ '{c}这个数字，藏着你{w}的下场':'ABC',
+ '你的{w}，为什么和别人的不一样':'A',
+ '{c}涨了，你的{w}却没跟着动':'ABC',
+ '{w}这四个字，比价格更该看':'ABC',
+ '同一份{c}，两种{w}结局':'C',
+ '{c}的{w}，没人替你算这笔账':'B',
+ '你手里的{c}，{w}到底算谁的':'C',
+ '九个做{c}的人，十个都在{w}上栽跟头':'A',
+ '别等{w}出问题，才想起这行小字':'ABC',
+ '{c}不看你心情，只看{w}':'ABC',
+ '别拿{c}当避风港，{w}先算清楚':'A',
+ '{c}的{w}，九成人第一步就错':'ABC',
+ '等{c}回到高点，你的{w}还在吗':'ABC',
+ '同一笔{c}，{w}能差出一截':'C',
+ '你盯着{c}的价，{w}在背后记账':'B',
+ '{c}不动了，{w}才开始':'ABC',
+ '你以为在买{c}，其实在买{w}':'C',
+ '{w}没搞懂，{c}涨了也拿不住':'ABC',
+ '别人说的{c}，和你手里的不是一回事':'ABC',
+ '先看{w}，再看{c}':'ABC',
+ '你的{w}，能撑到下一次{c}跳动吗':'B',
+ '{c}回落这么久，{w}真的没事吗':'ABC',
+ '这笔{c}，你算过{w}的账没有':'B',
+ '{w}这么算，{c}你还拿得住吗':'B',
+ '三个{c}的常见坑，{w}排第一':'A',
+ '{w}差一点，{c}的结果差一截':'ABC',
+ '赚{c}的钱，靠的往往不是看{c}':'B',
+ '{w}越简单的地方，{c}越容易翻车':'A',
+ '{c}再热，{w}这块短板也会拖后腿':'A',
+ '会看{c}的人多，会算{w}的人少':'ABC',
+ '同样的{c}，有人赚{w}，有人倒贴':'BC',
+ '{c}是面子，{w}才是里子':'C',
+ '别把{w}当口头禅，{c}不认这个':'C',
+ '先别碰{c}，{w}这两笔账还没平':'B',
+ '{c}背后那笔{w}，很多人到最后都没搞懂':'ABC',
+ '{w}这件事，{c}从不说破':'C',
+ '你为{c}熬的夜，{w}会替你还吗':'ABC',
+ '你想在{c}上翻身，{w}先别塌':'ABC',
+ '行情一冷，{c}的{w}就露出来了':'ABC',
+ '半夜看{c}的人，都该补一补{w}':'B',
+ '上次{c}回撤，栽在{w}上的人不少':'ABC',
+ '{w}这道坎，{c}帮不了你':'ABC',
+ '{c}的{w}，一句话说清':'ABC',
+ '{c}的{w}，其实就三层':'C',
+ '{c}走得快，{w}补得慢':'B',
+ '{w}看错一次，{c}白做十次':'B',
+ '等{c}这波走完，{w}才见分晓':'ABC',
+ '{c}一天不动，{w}的账就多一天':'B',
+ '{c}是刀，{w}是鞘':'C',
+ '会买{c}不算本事，会算{w}才算':'ABC',
+ '{c}可以等，{w}不能拖':'ABC',
+ '{w}这笔糊涂账，{c}迟早要你还':'B',
+ '都说{c}好，可{w}这关谁替你把':'ABC',
+ '{c}的{w}，别当成试试看':'A',
+ '{c}看价，{w}看账，两本账别混':'BC',
+ '{c}的{w}，你算过吗':'ABC',
+ '{w}没关，{c}赚多少都是替别人存':'B',
+ '{c}再涨，也别把{w}交给别人':'A',
+ '一次{w}大意，{c}十年白干':'AB',
+ '{w}这一步，{c}回落了才想起来':'ABC',
+ '{c}的{w}，出事前没人当回事':'A',
+ '你以为{w}是保险，其实是{c}的漏洞':'AC',
+ '{c}可以亏，{w}不能丢':'AB',
+ '别让{w}，成为你{c}最贵的一课':'B',
+ '{w}没弄清，{c}先别急着{a}':'ABC',
+ '手上有{c}，先查{w}再谈行情':'ABC',
+ '{c}的钱，一半赚在{w}上':'B',
+ '同样卖{c}，{w}差出真金白银':'C',
+ '{c}赚的是价，{w}省的是钱':'B',
+ '{w}这笔账，{c}涨多少都补不回来':'B',
+ '{c}一算{w}，很多收益就没了':'B',
+ '别只看{c}报价，{w}才是到手价':'ABC',
+ '{c}的{w}，藏在每一笔小单里':'ABC',
+ '{w}没算清，{c}越做越薄':'ABC',
+ '{c}能做多久，看{w}撑不撑得住':'B',
+ '你的{c}收益，{w}先拿走一层':'B',
+ '{c}的{w}，决定了它的下限':'B',
+ '看懂{c}的{w}，才算看懂它的价':'ABC',
+ '{c}的波动是结果，{w}才是原因':'ABC',
+ '{c}的{w}，比故事更值得看':'C',
+ '{w}一变，{c}的估值就得重算':'C',
+ '{c}不是没价值，是{w}没讲清':'ABC',
+ '{w}决定了{c}能走多远':'ABC',
+ '{c}的{w}，才是它真正的底':'C',
+ '别用故事解释{c}，用{w}':'C',
+ '{c}的{w}，藏在细节里':'ABC',
+ '{w}不设防，{c}涨得再高也不踏实':'A',
+ '{c}的{w}，别等出事才补':'AB',
+ '输在{w}上的{c}，比输在行情上的多':'ABC',
+ '{c}可以追，{w}不能省':'B',
+ '{w}这一步省下，{c}后面要还':'B',
+ '{c}最怕的不是回落，是{w}被忽略':'ABC',
+ '{w}没兜底，{c}的收益都是浮的':'BC',
+ '{c}赚多少，{w}先扣一层':'B',
+ '同样一笔{c}，{w}决定你是赚是亏':'BC',
+ '{c}的{w}，一天不算就少一天':'ABC',
+ '别拿{c}的涨幅，抵{w}的窟窿':'ABC',
+ '{w}失控，{c}再稳也白搭':'A',
+ '{c}的{w}，才是你真正到手的':'ABC',
+ '算{c}之前，先把{w}扣掉':'B',
+ '{c}的{w}，决定了它值不值这个价':'C',
+ '{w}没变，{c}的故事就站不住':'C',
+ '看懂{c}，先看懂它的{w}':'ABC',
+ '{c}的{w}，比K线更诚实':'ABC',
+ '{w}撑不起，{c}的估值就是空的':'BC',
+ '{c}的价格，{w}先说话':'ABC'
+};
+
 /* 骨架归一：把币名、数字、时段、周X、关键词都换成占位符，剩下的就是句式骨架。
    用来量化同质化：同骨架的标题读起来就是一个模子。 */
 /* 关键词归一名单惰性构建：WLIB/KWBYTAG/ACTL 在下面才声明，不能在这里立刻求值（TDZ） */
@@ -740,6 +856,15 @@ function makeTitle(cat,coins,usedTitles,kw){
   const patSk=TITLE_PAT.map(patSkeleton);
   const patTilt=TITLE_PAT.map(titleFlowTilt);
   const prov=provenSkels();
+  /* 意图池：本篇 cat 对应的模板优先。池子太小（<18）就退回全池，避免可选空间不够反而撞骨架 */
+  const allow=TITLE_PAT.map(p=>(PAT_INTENT[p]||'ABC').indexOf(cat)>=0);
+  const allowN=allow.filter(Boolean).length;
+  const useAllow=allowN>=18;
+  const pickFallbackPat=()=>{
+    if(!useAllow) return Math.floor(Math.random()*TITLE_PAT.length);
+    const idx=[]; allow.forEach((ok,i)=>{ if(ok) idx.push(i); });
+    return idx[Math.floor(Math.random()*idx.length)];
+  };
   /* 上一条的骨架：任何模板都不许相邻连发同一句式，高流量句式也不例外 */
   const lastSk=all.length?titleSkeleton(all[all.length-1]):'';
   /* 骨架占用表：字符级相似度挡不住「同一个骨架换两个词」，这里单独做一道骨架级判据。
@@ -751,6 +876,7 @@ function makeTitle(cat,coins,usedTitles,kw){
   const pickPat=()=>{
     for(let k=0;k<12;k++){
       const ws=TITLE_PAT.map((p,i)=>{
+        if(useAllow&&!allow[i]) return 0;
         const isP=prov.has(patSk[i]);
         if(u[i]>=(isP?PROVEN_CAP:PAT_CAP)) return 0;
         /* 验证过的高流量句式给有限权重加成；用得越多 u 越大，权重自然回落，不会垄断 */
@@ -769,7 +895,7 @@ function makeTitle(cat,coins,usedTitles,kw){
     const a=ACTL[w]||'动手';
     const pi=pickPat();
     /* 模板全到配额时退回随机，靠下面的相似度阈值兜底 */
-    const p=TITLE_PAT[pi>=0?pi:Math.floor(Math.random()*TITLE_PAT.length)];
+    const p=TITLE_PAT[pi>=0?pi:pickFallbackPat()];
     if(!wordFits(p,w,a)) continue;
     let t=p.replace(/\{c\}/g,' '+c+' ').replace(/\{w\}/g,' '+w+' ').replace(/\{a\}/g,' '+a+' ')
       .replace(/\s+/g,' ')
@@ -800,7 +926,9 @@ function makeTitle(cat,coins,usedTitles,kw){
   if(best) return best;
   /* 极端兜底：随机候选全都撞全库高相似（60 模板 × 多组词，正常不会到这），
      选最近窗口用量最低的模板造一条，也比几十条「你算过吗」强；同样过雷区词与空格清理。 */
-  let fi=0; for(let k=1;k<TITLE_PAT.length;k++){ if((u[k]||0)<(u[fi]||0)) fi=k; }
+  let fi=-1;
+  TITLE_PAT.forEach((x,k)=>{ if(useAllow&&!allow[k]) return; if(fi<0||(u[k]||0)<(u[fi]||0)) fi=k; });
+  if(fi<0) fi=0;
   const w2=WLIB[cat][Math.floor(Math.random()*WLIB[cat].length)];
   const a2=ACTL[w2]||'动手';
   let t2=TITLE_PAT[fi].replace(/\{c\}/g,' '+c+' ').replace(/\{w\}/g,' '+w2+' ').replace(/\{a\}/g,' '+a2+' ')
@@ -979,6 +1107,12 @@ const PAT_OK_WORDS={
  '你的{w}，能撑到下一次{c}跳动吗':['仓位','成本','滑点','深度','流动性'],
  '{c}走得快，{w}补得慢':['成本','滑点','手续费','深度','流动性'],
  '一次{w}大意，{c}十年白干':['授权','密钥','权限','白名单','提现'],
+ /* 动作化模板只吃能「动」的实词，price 类（供应/定价/估值）不进来 */
+ '{c}涨了，你的{w}却没跟着动':['trade'],
+ '会看{c}的人多，会算{w}的人少':['成本','滑点','手续费','仓位','价差','深度'],
+ '{c}不看你心情，只看{w}':['机制','结构','成本','仓位','滑点','深度'],
+ '{w}这一步，{c}回落了才想起来':['成本','仓位','结构','滑点','深度','手续费'],
+ '{c}背后那笔{w}，很多人到最后都没搞懂':['成本','手续费','仓位','滑点','深度','结构'],
  '{w}撑不起，{c}的估值就是空的':['机制','结构','叙事','流动性','深度'],
  '{c}的{w}，一天不算就少一天':['供应','释放','解锁','流通量','筹码'],
  '等{c}回到高点，你的{w}还在吗':['仓位','成本','结构','滑点','本金','筹码'],
@@ -991,7 +1125,11 @@ const SYN_GROUPS=[['密钥','私钥'],['提现','提款'],['授权','权限']];
 function sameWord(a,w){
   if(!a||!w) return false;
   if(a.indexOf(w)>=0||w.indexOf(a)>=0) return true;
-  return SYN_GROUPS.some(g=>g.indexOf(a)>=0&&g.indexOf(w)>=0);
+  /* 动作词常带修饰（「交私钥」对「密钥」），按组内词是否出现在 a/w 里判断，别漏 */
+  return SYN_GROUPS.some(g=>{
+    const inA=g.some(x=>a.indexOf(x)>=0), inW=g.some(x=>w.indexOf(x)>=0);
+    return inA&&inW;
+  });
 }
 function wordFits(pat,w,a){
   /* 「提现还没走完」「交私钥，密钥还没走完」这类同词回声：读起来就是重复 */
@@ -2789,19 +2927,37 @@ const STYLE='写法：素材只是给你理解机制用的，绝不照抄原句�
 /* 降 AI 味写法：只在 A/B 实验里命中「降AI组」的篇目按需注入，原版组不追加 */
 const HUMAN_STYLE='降机器腔要求：长短句交替，连着长句就插一个短句，单句四十字上下，别一逗到底也别全是短句；禁用「首先、其次、最后、综上、综上所述、由此可见、随着……不断发展、具有重要意义」这类模板套话；多用「的、了、会、把、能」让句子有黏连感，别每段同一个句式、别整齐排比，三段不要写成一个模子；每篇的过渡词和段尾判断句都要重新想，不许沿用上一篇的原句。';
 function coinOf(s){return D.coins.find(c=>c.s===s)||{s,p:0,ch:0}}
-function sendBlock(s,lead){
-  const fs=pfacts(s).slice().sort(()=>Math.random()-0.5);
+const SEND_TAG_CAP=3;
+/* 每币给模型的事实：按分类相关度排序，不再随机打乱；
+   主角币给 6 条（篇幅最大、机制要讲满），配角各 3 条；
+   tagCap 跨币共享，同一个机制标签全篇最多 3 条，避免三段都在讲成本/供应。 */
+function sendBlock(s,lead,quota,tagCap){
+  const fs=pfacts(s);
   const tags=CAT2TAG[lead]||[];
-  let sel=fs.filter(f=>tags.includes(f[2])&&f[1]!=='p');
-  if(sel.length<2) sel=sel.concat(fs.filter(f=>!tags.includes(f[2])&&f[1]!=='p'));
-  sel=sel.slice(0,3);
+  const cand=fs.filter(f=>f[1]!=='p')
+    .map(f=>({f:f,sc:score(f,lead)+(tags.includes(f[2])?4:0)}))
+    .sort((x,y)=>y.sc-x.sc);
+  const sel=[];
+  cand.forEach(it=>{
+    if(sel.length>=quota) return;
+    const tg=it.f[2];
+    if(tagCap&&(tagCap[tg]||0)>=SEND_TAG_CAP) return;
+    sel.push(it.f);
+    if(tagCap) tagCap[tg]=(tagCap[tg]||0)+1;
+  });
+  /* 标签配额卡太死、条数不够时放宽补齐，宁可重复一点也不能让某段没素材 */
+  if(sel.length<quota){
+    cand.forEach(it=>{ if(sel.length>=quota) return; if(sel.indexOf(it.f)<0) sel.push(it.f); });
+  }
   const c=coinOf(s);
   return '· 现价 '+fp(c.p)+'，近24小时 '+pct(c.ch)+'\n'+sel.map(f=>'· '+f[3]).join('\n');
 }
 async function modelWrite(it,prev){
   const coins=coinsOf(it);
   if(!coins.length) throw new Error('这篇没有币种信息，先补币种再重写');
-  const blocks=coins.map((s,i)=>'【'+(i===0?'主角币':'配角币')+' '+s+'】\n'+sendBlock(s,it.cat)).join('\n\n');
+  const tagCap={};
+  const blocks=coins.map((s,i)=>'【'+(i===0?'主角币':'配角币')+' '+s+'】\n'
+    +sendBlock(s,it.cat,i===0?6:3,tagCap)).join('\n\n');
   const sys='你是中文加密行情短文作者，读者是 OKX 站内刷短文的散户。只输出正文，严格守硬规则。';
   const usr='选题方向：'+CATN[it.cat]+'（'+(it.cat==='A'?'避坑、资产安全、看完能立刻动手':it.cat==='B'?'钱、成本、供应、收益':'概念、结构、机制辨析')+'）\n'
    +'本篇三个币，第一个是主角，篇幅最大：'+coins.join('、')+'\n\n'
