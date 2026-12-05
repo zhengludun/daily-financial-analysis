@@ -360,7 +360,10 @@ for f in F:
 Q = json.load(open('/tmp/q32.json'))
 COINS = []
 for s in ["BTC","ETH","SOL","ZEC","DOGE","HYPE","ARB","BICO","RE","JUP","AAVE","ENA","AVAX","LINK","NEAR","SUI","INJ","WLD","STRK","OP","UNI","LDO","CRV","TIA","SEI","APT","RENDER","TAO","PEPE","OKB","BEAT","SLX"]:
-    d = Q[s]
+    d = Q.get(s)
+    if not d:
+        print("SKIP 无行情:", s)
+        continue
     COINS.append({"s": s, "p": d["p"], "ch": d["ch"], "src": d["src"]})
 
 BANNED = ["衍生品","通胀","增发","合约","杠杆","爆仓","本金的亏","玩",
