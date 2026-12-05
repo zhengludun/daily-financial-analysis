@@ -2306,7 +2306,10 @@ async function runOCR(ov){
     /* 低流量弱信号：标题里命中的在库词 +1，高流量篇 −1 抵消（只动已在库词，不扩新词） */
     applyTrafficWeights(rows);
     save();
-    IMP.msg='识别到 '+rows.length+' 行，已写入台账：新增 '+ir.add+' 条、更新 '+ir.up+' 条、回填 '+ir.bind+' 条，用时 '+Math.round((Date.now()-t0)/1000)+' 秒';
+    IMP.msg='识别到 '+rows.length+' 行，已写入台账：新增 '+ir.add+' 条、更新 '+ir.up+' 条、回填 '+ir.bind+' 条'
+      +(ir.miss?('、'+ir.miss+' 条没读到数字已保留原值'):'')
+      +(ir.keep?('、'+ir.keep+' 条新值更低保留原值'):'')
+      +'，用时 '+Math.round((Date.now()-t0)/1000)+' 秒';
     renderImpTable(ov);
     render();
     logev('ocr完成',{rows:rows.length,ms:Date.now()-t0,by:S.settings.key?'model':'local',add:ir.add,up:ir.up});
@@ -2320,7 +2323,8 @@ function parseRow(text){
   const lines=String(text).split('\n').map(s=>s.trim()).filter(Boolean);
   const cj=lines.filter(l=>/[\u4e00-\u9fa5]/.test(l)).sort((a,b)=>b.length-a.length);
   let raw=(cj[0]||lines[0]||'').replace(/\s+/g,'');
-  let views=0;
+  /* null = 这行没读到流量数字；绝不能默认 0，否则会把台账里的真实累计值盖成 0 */
+  let views=null;
   /* OCR 常把标题和右侧流量识别成一行，这里把行尾数字剥出来 */
   const tail=raw.match(/(\d+(?:[.,]\d+)?)\s*(万|w|k)?\s*$/i);
   let title=raw;
@@ -2364,49 +2368,97 @@ function impFlag(i){
   if(st==='add') return ['已入库','ok'];
   if(st==='up') return ['已更新','warn'];
   if(st==='bind') return ['已回填','ok'];
+  if(st==='miss') return ['未识别·保留','mut'];
+  if(st==='keep') return ['原值更高','mut'];
   if(st==='dup') return ['重复跳过','mut'];
   return impLabel(IMP.res[i].title);
 }
-/* 截图行写入台账：同标题只更新不重复；replaceIds 用于改完标题后覆盖上一版自动导入 */
-function applyImp(rows, replaceIds){
+/* 流量值规范化：空/null/0/非数字 一律视为「没读到」，返回 null；正数取整 */
+function normViews(v){
+  if(v===null||v===undefined||v==='') return null;
+  const n=Number(v);
+  if(!isFinite(n)||n<=0) return null;
+  return Math.round(n);
+}
+/* 已有流量怎么并：
+   - 自动导入(manual=false)：浏览量是累计值，只增不减——缺失保留、更小也保留，只有更大才覆盖；
+   - 手动点「写入台账」(manual=true)：以输入框为准，允许改小纠错；输入框留空仍保留原值。
+   返回 {v, st}，st: up=增长/覆盖, keep=原值更高保留, miss=没读到保留 */
+function mergeViews(oldV,vw,manual){
+  oldV=Number(oldV)||0;
+  if(vw===null) return {v:oldV,st:'miss'};
+  if(manual) return {v:vw,st:(vw===oldV?'keep':'up')};
+  if(vw>oldV) return {v:vw,st:'up'};
+  return {v:oldV,st:(vw===oldV?'keep':'keep')};
+}
+/* 预览行当前能匹配到的旧流量，用于空输入框 placeholder 提示「保留 20200」 */
+function impOldViews(t){
+  const m=impMatch(t);
+  if(m.pt&&(m.pt.v||0)>0) return m.pt.v;
+  if(m.cf&&(m.cf.v||0)>0) return m.cf.v;
+  if(m.bt&&(m.bt.v||0)>0) return m.bt.v;
+  return 0;
+}
+/* 截图行写入台账：同标题只更新不重复；replaceIds 用于改完标题后覆盖上一版自动导入。
+   manual=true 表示用户在预览里手改后点按钮，显式数字允许改小。 */
+function applyImp(rows, replaceIds, manual){
   if(replaceIds&&replaceIds.length) S.posts=S.posts.filter(p=>!replaceIds.includes(p.id));
-  let add=0,up=0,bind=0;
+  let add=0,up=0,bind=0,miss=0,keep=0;
   const ids=[], seen=new Set(), status=[];
+  const tally=st=>{ if(st==='miss')miss++; else if(st==='keep')keep++; else up++; };
   rows.forEach(r=>{
     const t=String(r.title||'').trim();
     if(!t){ status.push('skip'); return; }
     const k=norm(t); if(seen.has(k)){ status.push('dup'); return; } seen.add(k);
-    const vw=Number(r.views)||0;
-    /* 台账里已有同标题 → 只更新流量，取较大值，不重复新增 */
+    const vw=normViews(r.views);
+    /* 台账里已有同标题 → 只更新流量，自动模式取较大值，不重复新增 */
     const exist=S.posts.find(x=>sim(x.t,t)>=0.85);
     if(exist){
-      if(vw>(exist.v||0)) exist.v=vw;
-      exist.d=today(); up++; status.push('up'); return;
+      const mr=mergeViews(exist.v,vw,manual);
+      exist.v=mr.v; exist.d=today(); tally(mr.st);
+      status.push(mr.st==='up'?'up':mr.st);
+      return;
     }
     const m=impMatch(t);
     let post=m.pt, cid=null;
-    if(m.cf){ cid=m.cf.id; m.cf.v=vw; if(!post) post=postByCorpus(cid); bind++; }
+    if(m.cf){
+      cid=m.cf.id;
+      const mc=mergeViews(m.cf.v,vw,manual); m.cf.v=mc.v;
+      if(!post) post=postByCorpus(cid);
+      bind++;
+    }
     if(!post&&m.bt){ cid=corpusAdd(m.bt,true).id; bind++; }
-    if(m.bt){ m.bt.used=true; m.bt.v=vw; }
-    if(post){ post.v=vw; post.d=today(); if(cid) post.cid=cid; up++; status.push('bind'); }
+    if(m.bt){
+      m.bt.used=true;
+      const mb=mergeViews(m.bt.v,vw,manual); m.bt.v=mb.v;
+    }
+    if(post){
+      const mp=mergeViews(post.v,vw,manual);
+      post.v=mp.v; post.d=today(); if(cid) post.cid=cid; tally(mp.st);
+      status.push(mp.st==='up'?'bind':mp.st);
+    }
     else{
       const cc0=(m.cf&&m.cf.c)||(m.bt&&m.bt.coins)||[];
       const cc=cc0&&cc0.length?cc0:coinsFromTitle(t);
       const rec={id:'p'+Date.now().toString(36)+Math.floor(Math.random()*1e5).toString(36),
-        t:t,v:vw,h:0,cat:(m.cf&&m.cf.cat)||(m.bt&&m.bt.cat)||guessCat(t),c:cc,d:today(),b:'截图导入',cid:cid||null};
-      S.posts.push(rec); ids.push(rec.id); add++; status.push('add');
+        t:t,v:vw||0,h:0,cat:(m.cf&&m.cf.cat)||(m.bt&&m.bt.cat)||guessCat(t),c:cc,d:today(),b:'截图导入',cid:cid||null};
+      S.posts.push(rec); ids.push(rec.id); add++;
+      if(vw===null){ miss++; status.push('miss'); } else status.push('add');
     }
   });
-  return {add:add,up:up,bind:bind,ids:ids,status:status};
+  return {add:add,up:up,bind:bind,miss:miss,keep:keep,ids:ids,status:status};
 }
 /* 低流量弱信号回填：标题命中的在库词，低流量 +1、高流量 −1 */
 function applyTrafficWeights(rows){
   const vals=S.posts.map(p=>p.v||0).filter(v=>v>0);
   const avg=vals.length?vals.reduce((a,b)=>a+b,0)/vals.length:0;
   rows.forEach(r=>{
+    /* 没读到数字（null/0）不参与流量加权，否则会被当成超低浏览样本污染词权重 */
+    const v=normViews(r.views);
+    if(v===null) return;
     const words=Object.keys(S.risk).filter(w=>r.title&&r.title.includes(w));
-    if(isLowTraffic(r.views,avg)) bumpFromLow(words);
-    else if(Number(r.views)>avg) offsetFromHigh(words);
+    if(isLowTraffic(v,avg)) bumpFromLow(words);
+    else if(v>avg) offsetFromHigh(words);
   });
 }
 const LVNAME=['观察','建议替换','硬禁'];
@@ -2488,21 +2540,29 @@ function renderImpTable(ov){
   res.innerHTML='<div class="note" style="margin-bottom:8px">'+(IMP.msg||'已自动写入台账；改了标题或流量后点下面按钮覆盖这一批')+'</div>'
    +IMP.res.map((r,i)=>{
       const L=impFlag(i);
-      return '<div style="display:flex;gap:6px;margin-bottom:6px;align-items:center"><input data-i="'+i+'" data-k="title" value="'+esc(r.title)+'"><input data-i="'+i+'" data-k="views" type="number" value="'+r.views+'" style="flex:0 0 78px"><span class="flag '+L[1]+'" style="flex:0 0 86px;text-align:center">'+L[0]+'</span></div>';
+      const oldV=impOldViews(r.title);
+      const ph=r.views==null?(oldV>0?('保留 '+oldV):'未识别'):'';
+      const val=r.views==null?'':r.views;
+      return '<div style="display:flex;gap:6px;margin-bottom:6px;align-items:center"><input data-i="'+i+'" data-k="title" value="'+esc(r.title)+'"><input data-i="'+i+'" data-k="views" type="number" min="0" placeholder="'+ph+'" value="'+val+'" style="flex:0 0 84px"><span class="flag '+L[1]+'" style="flex:0 0 92px;text-align:center">'+L[0]+'</span></div>';
     }).join('')
+   +'<div class="xs mut" style="margin:6px 0">数字框留空表示没识别到，会保留台账原流量；手动填入更小的数字则按你填的覆盖。</div>'
    +'<button class="btn" id="ovSave">写入台账</button>';
   res.querySelectorAll('input').forEach(inp=>inp.onchange=()=>{
-    IMP.res[+inp.dataset.i][inp.dataset.k]=inp.dataset.k==='views'?(parseInt(inp.value)||0):inp.value;
+    const i=+inp.dataset.i;
+    if(inp.dataset.k==='views'){
+      /* 清空 = 没读到(null)，不再当成 0；填了数字才覆盖 */
+      IMP.res[i].views=inp.value.trim()===''?null:(parseInt(inp.value,10)||null);
+    }else IMP.res[i][inp.dataset.k]=inp.value;
     IMP.status=null;   /* 改过内容，状态标签退回按标题判断 */
-    const L=impFlag(+inp.dataset.i);
-    const el=res.querySelectorAll('.flag')[+inp.dataset.i];
+    const L=impFlag(i);
+    const el=res.querySelectorAll('.flag')[i];
     el.textContent=L[0]; el.className='flag '+L[1];
   });
   res.querySelector('#ovSave').onclick=()=>{
-    const r=applyImp(IMP.res,IMP.ids);
+    const r=applyImp(IMP.res,IMP.ids,true);
     IMP.ids=(IMP.ids||[]).concat(r.ids);
     save(); document.getElementById('ov').remove(); IMP=null; render();
-    toast('回填 '+r.bind+' 条，更新台账 '+r.up+' 条，新增 '+r.add+' 条');
+    toast('回填 '+r.bind+' 条，更新台账 '+r.up+' 条，新增 '+r.add+' 条'+(r.miss?('，'+r.miss+' 条留空保留原值'):''));
   };
 }
 function guessCat(t){
