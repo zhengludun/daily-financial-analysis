@@ -656,8 +656,16 @@ const TITLE_SIM_WINDOW=50;
 const TITLE_DUP_SIM=0.5;
 /* 经验证流量偏上的句式（如「X 的 Y，你算过吗」）：随机权重给有限加成让它保留存在感，
    但最近窗口内硬顶 PROVEN_CAP 次、且不许与上一条同骨架，避免从刷屏变成另一种同质。 */
-const PROVEN_CAP=3;
-const PROVEN_BOOST=4;
+const PROVEN_CAP=6;
+const PROVEN_BOOST=24;
+/* 该句式只有一个固定骨架，换币换词后共享「的/你/算/过/吗」等字，普通近期阈值 0.22 会把它
+   几乎全挡掉，配额再高也用不满。对这个已被真实数据验证的句式单独放宽近期字面阈值；
+   全库换皮红线 TITLE_DUP_SIM、相邻禁令和窗口配额不变，避免回到刷屏。 */
+const PROVEN_SIM=0.32;
+/* 该句式极短，固定框架字（的/你/算/过/吗）占比高，换一个币名仍可能有 0.6+ 的字面相似，
+   全库 0.5 的换皮线会把它和内置/历史同框架句误判成换皮重复（实测大量候选死在这）。
+   对它把全库线放宽到「几乎只换币/完全雷同」才拦；近期窗口、相邻禁令、配额仍是主约束。 */
+const PROVEN_DUP_SIM=0.66;
 const PROVEN_PATS=['{c}的{w}，你算过吗'];
 let _PROVEN_SK=null;
 function provenSkels(){ if(!_PROVEN_SK)_PROVEN_SK=new Set(PROVEN_PATS.map(patSkeleton)); return _PROVEN_SK; }
@@ -678,6 +686,7 @@ function makeTitle(cat,coins,usedTitles,kw){
   /* 先算模板用量，用量少的模板权重高；只看最近窗口，别让老台账把配额吃空 */
   const u=patUsage(all,SKEL_WINDOW);
   const patSk=TITLE_PAT.map(patSkeleton);
+  const patTilt=TITLE_PAT.map(titleFlowTilt);
   const prov=provenSkels();
   /* 上一条的骨架：任何模板都不许相邻连发同一句式，高流量句式也不例外 */
   const lastSk=all.length?titleSkeleton(all[all.length-1]):'';
@@ -690,9 +699,10 @@ function makeTitle(cat,coins,usedTitles,kw){
   const pickPat=()=>{
     for(let k=0;k<12;k++){
       const ws=TITLE_PAT.map((p,i)=>{
-        if(u[i]>=PAT_CAP) return 0;
+        const isP=prov.has(patSk[i]);
+        if(u[i]>=(isP?PROVEN_CAP:PAT_CAP)) return 0;
         /* 验证过的高流量句式给有限权重加成；用得越多 u 越大，权重自然回落，不会垄断 */
-        return 1/(u[i]+1)*(prov.has(patSk[i])?PROVEN_BOOST:1);
+        return 1/(u[i]+1)*(isP?PROVEN_BOOST:1)*patTilt[i];
       });
       const tot=ws.reduce((a,b)=>a+b,0);
       if(tot<=0) return -1;
@@ -720,15 +730,16 @@ function makeTitle(cat,coins,usedTitles,kw){
     const skN=skelUsed[sk]||0;
     const mxR=maxSim(recent,t);
     const mxF=maxSim(all,t);
-    const hardDup=mxF>=TITLE_DUP_SIM;
-    /* 严格合格：近期字面不太像 + 对全库不构成换皮重复 + 窗口内骨架未超配额
-       （验证句式配额 PROVEN_CAP 略宽，其余 SKEL_CAP=1） */
-    const cap=prov.has(sk)?PROVEN_CAP:SKEL_CAP;
-    if(!hardDup&&mxR<TITLE_BAN_SIM&&skN<cap){ skelUsed[sk]=skN+1; if(pi>=0) u[pi]++; return t; }
+    const isP=prov.has(sk);
+    const cap=isP?PROVEN_CAP:SKEL_CAP;
+    const simLim=isP?PROVEN_SIM:TITLE_BAN_SIM;
+    const dupLim=isP?PROVEN_DUP_SIM:TITLE_DUP_SIM;
+    const hardDup=mxF>=dupLim;
+    if(!hardDup&&mxR<simLim&&skN<cap){ skelUsed[sk]=skN+1; if(pi>=0) u[pi]++; return t; }
     /* 次优：只要不是全库高度雷同就留档；代价先保近期字面不撞，再压骨架复用，最后比相似度，
        避免为了躲骨架选一条近期读起来很像的，导致校验飘红 */
     if(!hardDup){
-      const cost=(mxR>=TITLE_BAN_SIM?100:0)+skN*2+mxR;
+      const cost=(mxR>=simLim?100:0)+skN*2+mxR;
       if(cost<bestCost){ bestCost=cost; best=t; }
     }
   }
@@ -752,13 +763,39 @@ function recentCoins(n){
   ps.forEach(p=>{(p.c||[]).forEach(c=>arr.push(c))});
   return arr;
 }
-/* 类别权重：按最近 40 篇的平均流量算，流量高的类别多排几篇。
+/* ===== 流量学习：把真实浏览数据变成选币/选分类/选标题的轻量权重 =====
+   三条原则：
+   1) 一律用「日均浏览」而不是总量——老帖挂得久，总量天然偏高，直接比会误判；
+   2) 小样本走贝叶斯平滑，往大盘均值回拉，不让一篇爆款把某个币带偏；
+   3) 乘子全部夹在有限区间，高流量的优势是倾斜不是垄断，避免又收敛成同质化。 */
+const FLOW_PRIOR_N=3;
+const COIN_MULT_MIN=0.65, COIN_MULT_MAX=2.0;
+const CAT_PRIOR_N=4;
+function postDays(p){
+  const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String((p&&p.d)||''));
+  if(!m) return null;
+  const dt=new Date(+m[1],+m[2]-1,+m[3]);
+  const d=Math.floor((new Date()-dt)/86400000)+1;
+  return Math.max(1,d);
+}
+function postDaily(p){
+  const v=(p&&p.v)||0;
+  const d=postDays(p);
+  return d?v/d:v;
+}
+/* 类别权重：按最近 40 篇的日均流量算，流量高的类别多排几篇。
    与均分做平滑，避免一个类别吃满整批。 */
 function weightCats(){
   const last=S.posts.slice(-40);
   const cnt={A:0,B:0,C:0}, sum={A:0,B:0,C:0};
-  last.forEach(p=>{const c=p.cat||'B';cnt[c]++;sum[c]+=(p.v||0)});
-  const avg={A:sum.A/Math.max(1,cnt.A),B:sum.B/Math.max(1,cnt.B),C:sum.C/Math.max(1,cnt.C)};
+  last.forEach(p=>{const c=p.cat||'B';cnt[c]++;sum[c]+=postDaily(p)});
+  const meanAll=last.length?last.reduce((s,p)=>s+postDaily(p),0)/last.length:0;
+  /* 平滑先验取 0.5 倍大盘，而不是大盘本身：小样本向「中等偏差」回拉，
+     一篇 0 浏览的帖不会因为被拉到均值而显得像好样本；
+     完全没发过的类别直接给 0，靠下面 45% 的均分保底，不至于被旧数据永久压死。 */
+  const priorVal=meanAll*0.5;
+  const avg={};
+  ['A','B','C'].forEach(c=>{ avg[c]=cnt[c]?(sum[c]+priorVal*CAT_PRIOR_N)/(cnt[c]+CAT_PRIOR_N):0; });
   const tot=avg.A+avg.B+avg.C;
   if(!tot) return {A:1/3,B:1/3,C:1/3,raw:avg,hasData:false};
   const share={A:avg.A/tot,B:avg.B/tot,C:avg.C/tot};
@@ -766,14 +803,39 @@ function weightCats(){
   const s=w.A+w.B+w.C||1;
   return {A:w.A/s,B:w.B/s,C:w.C/s,raw:avg,hasData:true};
 }
-/* 每个币的历史平均流量，用来给选币加权 */
+/* 每个币的日均流量乘子：平滑后相对大盘的比值，夹在 [0.65, 2.0]。
+   BEAT/UNI/AAVE 这类历史日均明显高的会更容易排进来，SOL/HYPE 这类会少排，
+   但仍保留基本权重，不会从选币池里消失。 */
 function coinTraffic(){
-  const m={};
-  S.posts.forEach(p=>{(p.c||[]).forEach(c=>{ if(!m[c]) m[c]={sum:0,n:0}; m[c].sum+=(p.v||0); m[c].n++; });});
-  const avg={}, vals=[];
-  Object.keys(m).forEach(c=>{ const a=m[c].sum/m[c].n; avg[c]=a; vals.push(a); });
-  const mean=vals.length?vals.reduce((a,b)=>a+b,0)/vals.length:0;
-  return {avg:avg,mean:mean};
+  const m={}; let sum=0,n=0;
+  S.posts.forEach(p=>{
+    const dv=postDaily(p);
+    const cs=p.c||[];
+    cs.forEach(c=>{ if(!m[c]) m[c]={sum:0,n:0}; m[c].sum+=dv; m[c].n++; });
+    if(cs.length){ sum+=dv*cs.length; n+=cs.length; }
+  });
+  const mean=n?sum/n:0;
+  const avg={},mult={};
+  Object.keys(m).forEach(c=>{
+    const a=(m[c].sum+mean*FLOW_PRIOR_N)/(m[c].n+FLOW_PRIOR_N);
+    avg[c]=a;
+    const r=mean?a/mean:1;
+    mult[c]=Math.max(COIN_MULT_MIN,Math.min(COIN_MULT_MAX,r));
+  });
+  return {avg:avg,mean:mean,mult:mult,n:n};
+}
+/* 标题侧的流量倾斜：只做样本支撑得住的两条（130 篇实测）
+   - 短标题（骨架 ≤12 字）日均比长标题高约三成，n=28；
+   - 含「你」的标题略高（约 +10%），n=55。
+   幅度都压得很小，只影响模板被抽到的概率，不改配额、不禁相邻。 */
+const TITLE_FLOW_SHORT=1.18, TITLE_FLOW_LONG=0.92, TITLE_FLOW_YOU=1.06;
+function titleFlowTilt(pat){
+  const sk=patSkeleton(pat);
+  let m=1;
+  if(sk.length<=12) m*=TITLE_FLOW_SHORT;
+  else if(sk.length>=19) m*=TITLE_FLOW_LONG;
+  if(sk.indexOf('你')>=0) m*=TITLE_FLOW_YOU;
+  return m;
 }
 function planBatch(n){
   const cats=weightCats();
@@ -795,8 +857,8 @@ function planBatch(n){
       const pick=t=>{
         const arr=t.filter(c=>(bc[c.s]||0)<3);
         const cand=arr.length?arr:t;
-        /* 流量加权：历史平均流量高的币更容易被选中，上限 2.5 倍，避免垄断 */
-        const w=cand.map(c=>{ const a=tr.avg[c.s]; if(a===undefined||!tr.mean) return 1; return 1+Math.min(1.5,a/tr.mean); });
+        /* 流量加权：历史日均流量高的币更容易被选中，乘子已夹在 0.65-2.0，避免垄断 */
+        const w=cand.map(c=>{ const mm=tr.mult[c.s]; return (mm===undefined||!tr.mean)?1:mm; });
         const tot=w.reduce((x,y)=>x+y,0);
         let r=Math.random()*tot;
         for(let i=0;i<cand.length;i++){ r-=w[i]; if(r<=0) return cand[i]; }
@@ -835,8 +897,11 @@ function checkArticle(a,prev){
   const win={}; const rec=recentCoins(10); rec.forEach(x=>win[x]=(win[x]||0)+1);
   const over=a.coins.filter(x=>(win[x]||0)>=3);
   const ov=prev?prev.coins.filter(x=>a.coins.includes(x)).length:0;
-  const tsim=S.titles.slice(-TITLE_SIM_WINDOW).some(t=>sim(t,a.title)>=TITLE_BAN_SIM+0.03)
-    ||S.titles.some(t=>sim(t,a.title)>=TITLE_DUP_SIM);
+  const __pT=provenSkels().has(titleSkeleton(a.title));
+  const __rLim=(__pT?PROVEN_SIM:TITLE_BAN_SIM)+0.03;
+  const __dLim=__pT?PROVEN_DUP_SIM:TITLE_DUP_SIM;
+  const tsim=S.titles.slice(-TITLE_SIM_WINDOW).some(t=>sim(t,a.title)>=__rLim)
+    ||S.titles.some(t=>sim(t,a.title)>=__dLim);
   return {
     chars:c,charOK:c>=MIN_CHARS&&c<=MAX_CHARS,dollar:ds.length,dollarOK:ds.length===3,
     ban,banOK:ban.length===0,soft,die,dieOK:die<=1,
@@ -1054,6 +1119,16 @@ function pageReview(){
   const top=ps.filter(p=>(p.h||0)>0).sort((a,b)=>(b.v||0)/b.h-(a.v||0)/a.h).slice(0,10);
   const maxr=top.length?(top[0].v||0)/top[0].h:1;
   const rows=ps.slice(0,40).map(p=>'<div class="it"><div style="flex:1;min-width:0"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(p.t)+'</div><div class="xs mut">'+(p.d||'')+' · '+((p.h||0)>0?(p.h+'h · 每小时 '+Math.round((p.v||0)/p.h)):'截图导入')+'</div></div><div style="text-align:right"><div class="v" style="font-weight:700">'+(p.v||0)+'</div><span class="pill pill'+(p.cat||'B')+'">'+(p.cat||'B')+'</span></div><button class="mini" data-del="'+ps.indexOf(p)+'" style="padding:4px 8px">删</button></div>').join('');
+  /* 流量学习可视化：让用户看到模型从真实浏览里学到了什么，而不是黑箱加权 */
+  const fl=coinTraffic();
+  const ckeys=Object.keys(fl.mult).sort((a,b)=>fl.mult[b]-fl.mult[a]);
+  const cTop=ckeys.slice(0,3), cBot=ckeys.slice(-3).reverse();
+  const multRow=(c,cls)=>'<div class="tl"><span>'+esc(c)+' · 日均 '+Math.round(fl.avg[c]||0)+'</span><span class="v '+cls+'">×'+fl.mult[c].toFixed(2)+'</span></div>';
+  const flowCard=`<div class="card">
+    <div class="h"><div class="t"><span class="dot"></span>流量学习 · ${fl.n} 个币位样本</div><div class="xs mut">日均校正</div></div>
+    ${fl.n?(cTop.map(c=>multRow(c,'ok')).join('')+'<div class="xs mut" style="margin-top:6px">相对偏低，仍保留基本权重</div>'+cBot.map(c=>multRow(c,'mut')).join('')):'<div class="note">台账里还没有回填流量的篇目，选币与分类先按均分走；上传截图回填流量后这里会自动更新。</div>'}
+    <div class="note" style="margin-top:8px">用「日均浏览」而不是总量：老帖挂得久，总量天然偏高。小样本向大盘回拉，乘子夹在 0.65–2.0，只做倾斜不做垄断。标题侧只倾斜短句和含「你」，幅度 ±25% 内。</div>
+  </div>`;
   return `<div class="card">
     <div class="h"><div class="t"><span class="dot"></span>台账 · ${tot} 篇</div><label class="mini" for="rvFile">上传截图</label></div>
     <input type="file" id="rvFile" accept="image/*" hidden>
@@ -1062,7 +1137,7 @@ function pageReview(){
     <div class="tl"><span>B 类平均流量</span><span class="v warn">${avgV('B')}</span></div>
     <div class="tl"><span>C 类平均流量</span><span class="v mut">${avgV('C')}</span></div>
     <div class="tl"><span>最低</span><span class="v mut">${mn}</span></div>
-    <div class="note" style="margin-top:8px">开一批按流量权重排：A ${pc(w.A)} · B ${pc(w.B)} · C ${pc(w.C)}；单币权重按它历史平均流量算。</div>
+    <div class="note" style="margin-top:8px">开一批按流量权重排：A ${pc(w.A)} · B ${pc(w.B)} · C ${pc(w.C)}；单币按历史日均流量加权（乘子 0.65–2.0）。</div>
     <div class="tip">上传长截图 → 自动识别 → 边认边写进台账，不用再点按钮。改了标题或流量，点「写入台账」覆盖这一批。</div>
   </div>
   <div class="card">
@@ -1074,6 +1149,7 @@ function pageReview(){
     })()}
     <div class="note" style="margin-top:8px">两组只在写法提示词上不同，选题与币种一致。样本太少（每组不到 5 篇有流量）先别下结论，攒够再去设置页调降AI比例。</div>
   </div>
+  ${flowCard}
   <div class="card">
     <div class="h"><div class="t"><span class="dot"></span>速率榜 Top10</div></div>
     ${top.map(p=>'<div style="margin:6px 0"><div class="xs" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(p.t)+'</div><div class="bar2" style="margin-top:3px"><i style="width:'+Math.round(((p.v||0)/Math.max(1,p.h||1))/maxr*100)+'%"></i></div></div>').join('')}
@@ -1395,7 +1471,7 @@ function pageSet_bind(){
       toast('拉到 '+k.length+' 个：'+k.slice(0,3).join(' / '));
     }catch(e){ toast('失败：'+e.message) }
   };
-  const ex=document.getElementById('stExp'); if(ex)ex.onclick=()=>download('okx工作台备份.json',JSON.stringify(S,null,1));
+  const ex=document.getElementById('stExp'); if(ex)ex.onclick=()=>download(backupName(),JSON.stringify(S,null,1));
   const lg=document.getElementById('stLog'); if(lg)lg.onclick=()=>exportLog();
   const sf=document.getElementById('stSelf'); if(sf)sf.onclick=()=>{
     const out=document.getElementById('stSelfOut');
@@ -2574,6 +2650,13 @@ async function exFacts(btn){
   }catch(e){ toast('失败：'+e.message) }
   finally{ btn.disabled=false; btn.textContent='模型扩写' }
 }
+/* 备份文件名带日期时间：同一天多次导出不会互相覆盖，也方便回溯是哪一版数据。
+   格式 okx工作台备份-20261205-0930.json，全数字无冒号，三端保存路径都安全。 */
+function backupName(d){
+  d=d||new Date();
+  const p=n=>String(n).padStart(2,'0');
+  return 'okx工作台备份-'+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'-'+p(d.getHours())+p(d.getMinutes())+'.json';
+}
 function download(name,txt){
   /* 安卓 APK：走原生保存到系统「下载」目录 */
   if(window.AndroidBridge&&AndroidBridge.saveText){
@@ -2617,7 +2700,7 @@ function fallbackCopy(t){
   try{document.execCommand('copy');toast('已复制')}catch(e){toast('复制失败')}
   document.body.removeChild(ta);
 }
-document.getElementById('btnBackup').onclick=()=>download('okx工作台备份.json',JSON.stringify(S,null,1));
+document.getElementById('btnBackup').onclick=()=>download(backupName(),JSON.stringify(S,null,1));
 render();
 try{ const q=new URLSearchParams(location.search).get('v'); if(q&&TABS.some(t=>t[0]===q)){S.ui={view:q};render();} }catch(e){}
 </script>

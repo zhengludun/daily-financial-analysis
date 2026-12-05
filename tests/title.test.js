@@ -165,32 +165,41 @@ describe('只导入标题', () => {
   });
 });
 
-describe('高流量句式保留但限频（v4.10.2）', () => {
+describe('高流量句式保留但限频（v4.10.2 / v4.10.3 调密度）', () => {
   it('「你算过吗」已收编为正式模板并标记为验证句式', () => {
     const A = loadApp().__app;
     assert.ok(A.TITLE_PAT.some(p => p.includes('你算过吗')), '模板池应收编该句式');
     assert.ok(A.provenSkels().size >= 1);
-    assert.ok(A.PROVEN_CAP >= 2, '验证句式配额应比普通骨架宽');
+    assert.ok(A.PROVEN_CAP >= 5 && A.PROVEN_CAP <= 8, '验证句式配额应在 5-8 之间，实际 ' + A.PROVEN_CAP);
+    assert.ok(A.PROVEN_SIM > A.TITLE_BAN_SIM && A.PROVEN_DUP_SIM <= 0.7, '验证句式两档阈值应放宽但不放空');
   });
 
-  it('干净库连开 200 条：会出现但不刷屏、不相邻连发', () => {
+  it('干净库连开 200 条：会出现但不刷屏、不相邻连发、任意 40 条不超窗口上限', () => {
     const A = loadApp().__app;
     const pool = ['BTC','ETH','SOL','UNI','ZEC','BEAT','BICO','ENA','NEAR','LINK','INJ','OP','ARB','DOGE'];
     const used = [];
     let suan = 0, adj = 0;
     let prevSk = '';
+    const pos = [];
     for (let i = 0; i < 200; i++) {
       const cat = ['A','B','C'][i % 3];
       const t = A.makeTitle(cat, [pool[i % pool.length], 'ETH', 'SOL'], used, undefined);
-      if (t.includes('你算过吗')) suan++;
+      if (t.includes('你算过吗')) { suan++; pos.push(i); }
       const sk = A.titleSkeleton(t);
       if (prevSk && sk === prevSk) adj++;
       prevSk = sk;
       used.push(t);
     }
+    /* v4.10.3 起目标密度约每 40 篇 5-6 次，200 条约 25-30 次，上限放到 18% */
     assert.ok(suan >= 3, '高流量句式应保留出现，实际 ' + suan);
-    assert.ok(suan <= 24, '200 条中占比不应超过 12%，实际 ' + suan);
+    assert.ok(suan <= 36, '200 条中占比不应超过 18%，实际 ' + suan);
     assert.equal(adj, 0, '不应相邻连发同骨架');
+    /* 任意 40 条窗口内不超过 PROVEN_CAP，这是硬顶不是平均值 */
+    for (let i = 0; i < pos.length; i++) {
+      let c = 1;
+      for (let j = i + 1; j < pos.length && pos[j] - pos[i] < 40; j++) c++;
+      assert.ok(c <= A.PROVEN_CAP, '40 条窗口内出现 ' + c + ' 次，超过硬顶 ' + A.PROVEN_CAP);
+    }
   });
 });
 
