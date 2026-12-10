@@ -812,6 +812,66 @@ function titleClusters(titles){
   });
   return Object.keys(m).map(k=>({k:k,n:m[k].n,t:m[k].t})).sort((a,b)=>b.n-a.n);
 }
+
+/* ============ v4.12 发布序列骨架新鲜度 ============
+   候选池 S.titles 是导入/累积出来的，追加顺序和真实发布节奏脱节；真正的「最近发过哪个框架」
+   要看 S.posts。回放 199 篇真实台账：近 40 篇窗口里 53 篇骨架重复、11 次相邻同框架，
+   「先看X再看Y」最多用到 5 次，而旧配额只在 makeTitle 里锚定 S.titles，模型重写/换一换/
+   校验都没覆盖。这里统一以真实发布序列为准，只做降权和软提示，不硬拦模型稿（避免再次诱发失败稿）。 */
+const POST_SKEL_WINDOW=40;
+/* 近窗同骨架达到 2 次即进入降权；达到 3 次或与上一篇同框架给软警告 */
+const POST_SKEL_SOFT=2;
+/* 真实发布时间序：按日期升序，同日保持备份/录入的原顺序。手动稿没有 id，不能靠 id 排序 */
+function postTimeSeq(){
+  return (S.posts||[])
+    .map((p,i)=>({p,i,d:(p&&p.d)||''}))
+    .filter(x=>x.p && typeof x.p.t==='string' && x.p.t.trim())
+    .sort((a,b)=>a.d<b.d?-1:(a.d>b.d?1:a.i-b.i))
+    .map(x=>x.p);
+}
+/* 缓存骨架数组：写稿页一批卡片会反复调 checkArticle，避免每篇都对全部 posts 重新槽化。
+   用 条数+末篇日期标题 做自动失效，导入备份/截图后长度或末篇变化即重算。 */
+let _postSkCache={key:'',arr:[]};
+function recentPostSkels(n){
+  const ps=S.posts||[];
+  const last=ps.length?ps[ps.length-1]:null;
+  const key=ps.length+'|'+(last?last.d+'|'+last.t:'');
+  if(key!==_postSkCache.key){
+    _postSkCache={key,arr:postTimeSeq().map(p=>titleSkeleton(p.t))};
+  }
+  const W=n||POST_SKEL_WINDOW;
+  return _postSkCache.arr.slice(-W);
+}
+/* 一个标题相对发布序列的骨架压力。
+   postSk 可传入预计算的近窗骨架（生成循环用）；prevTitle 是同批上一篇（尚未进 posts）。
+   level：bad=与上一篇同框架或近窗已 ≥SOFT+1 次；warn=近窗出现过；ok=新鲜。 */
+function postSkelPressure(title,postSk,prevTitle){
+  const sk=titleSkeleton(title);
+  const arr=Array.isArray(postSk)?postSk:recentPostSkels();
+  let count=0;
+  for(let i=0;i<arr.length;i++){ if(arr[i]===sk) count++; }
+  let lastSk=arr.length?arr[arr.length-1]:'';
+  if(prevTitle) lastSk=titleSkeleton(prevTitle);
+  const lastSame=!!sk && sk===lastSk;
+  let level='ok';
+  if(lastSame||count>=POST_SKEL_SOFT+1) level='bad';
+  else if(count>=1) level='warn';
+  return {sk,count,lastSame,level};
+}
+/* 诊断用：最近 n 篇真实发布里重复骨架榜（同骨架 ≥2 才列），按次数倒序 */
+function postSkelTop(n){
+  const arr=postTimeSeq().slice(-(n||POST_SKEL_WINDOW));
+  const m={};
+  arr.forEach(p=>{
+    const k=titleSkeleton(p.t);
+    if(!k||k.length<4) return;
+    if(!m[k]) m[k]={n:0,t:p.t};
+    m[k].n++;
+  });
+  return Object.keys(m).map(k=>({k,n:m[k].n,t:m[k].t})).filter(x=>x.n>=2)
+    .sort((a,b)=>b.n-a.n);
+}
+
 /* 只并标题：走相似度去重，不碰台账和设置 */
 /* 台账里老标题末尾的「（2）（3）」是当年兜底加序号留下的，不是标题内容。
    这类后缀既是发布重复的痕迹，也会拉低骨架去重的准确率，统一剥掉。 */
@@ -923,7 +983,7 @@ function titleHit(t,used){
   for(let i=0;i<list.length;i++){ if(sim(list[i],t)>=TITLE_BAN_SIM) return true; }
   return false;
 }
-function makeTitle(cat,coins,usedTitles,kw){
+function makeTitle(cat,coins,usedTitles,kw,postSkArg){
   const c=coins[0];
   const all=usedTitles||[];
   const recent=all.slice(-TITLE_SIM_WINDOW);
@@ -947,6 +1007,10 @@ function makeTitle(cat,coins,usedTitles,kw){
   };
   /* 上一条的骨架：任何模板都不许相邻连发同一句式，高流量句式也不例外 */
   const lastSk=all.length?titleSkeleton(all[all.length-1]):'';
+  /* v4.12 真实发布序列近窗骨架：旧调用不传时为空，行为与之前完全一致 */
+  const postSk=Array.isArray(postSkArg)?postSkArg:[];
+  const pCount=sk=>{let n=0;for(let i=0;i<postSk.length;i++){if(postSk[i]===sk)n++;}return n;};
+  const lastPostSk=postSk.length?postSk[postSk.length-1]:'';
   /* 骨架占用表：字符级相似度挡不住「同一个骨架换两个词」，这里单独做一道骨架级判据。
    同样只看最近 SKEL_WINDOW 条，老标题不再永久占用骨架 */
   const skelUsed={};
@@ -986,7 +1050,10 @@ function makeTitle(cat,coins,usedTitles,kw){
     if(badWord(t)) continue;
     const sk=titleSkeleton(t);
     if(sk===lastSk) continue;
+    /* 与真实发布的上一篇也不许同框架，哪怕它还没进候选标题池 */
+    if(sk===lastPostSk) continue;
     const skN=skelUsed[sk]||0;
+    const pN=pCount(sk);
     const mxR=maxSim(recent,t);
     const mxF=maxSim(all,t);
     const isP=prov.has(sk);
@@ -994,11 +1061,13 @@ function makeTitle(cat,coins,usedTitles,kw){
     const simLim=isP?PROVEN_SIM:TITLE_BAN_SIM;
     const dupLim=isP?PROVEN_DUP_SIM:TITLE_DUP_SIM;
     const hardDup=mxF>=dupLim;
-    if(!hardDup&&mxR<simLim&&skN<cap){ skelUsed[sk]=skN+1; if(pi>=0) u[pi]++; return t; }
-    /* 次优：只要不是全库高度雷同就留档；代价先保近期字面不撞，再压骨架复用，最后比相似度，
+    /* 发布近窗已用到软上限的骨架不做首选，但不像候选池那样硬封，避免可选空间枯竭 */
+    const pCrowded=pN>=POST_SKEL_SOFT;
+    if(!hardDup&&mxR<simLim&&skN<cap&&!pCrowded){ skelUsed[sk]=skN+1; if(pi>=0) u[pi]++; return t; }
+    /* 次优：只要不是全库高度雷同就留档；代价先保近期字面不撞，再压骨架复用与发布密度，最后比相似度，
        避免为了躲骨架选一条近期读起来很像的，导致校验飘红 */
     if(!hardDup){
-      const cost=(mxR>=simLim?100:0)+skN*2+mxR;
+      const cost=(mxR>=simLim?100:0)+skN*2+mxR+pN*3;
       if(cost<bestCost){ bestCost=cost; best=t; }
     }
   }
@@ -1242,6 +1311,8 @@ function planBatch(n){
   const recent=recentCoins(10);
   const bc={}; recent.forEach(c=>bc[c]=(bc[c]||0)+1);
   const out=[]; const batchUsed=new Set(); const usedTitles=S.titles.concat(S.batch?S.batch.items.map(a=>a.title):[]);
+  /* v4.12：以真实发布序列的近窗骨架为背景，本批每出一篇就滑入，批内同样避让 */
+  const postSk=recentPostSkels(POST_SKEL_WINDOW);
   /* A/B 实验：按 humanRatio 算出降AI组篇数，洗牌后均匀打散，避免堆在同一批前后 */
   const humanN=Math.round(n*S.settings.humanRatio);
   const humanFlags=Array.from({length:n},(_,i)=>i<humanN);
@@ -1272,8 +1343,10 @@ function planBatch(n){
     if(!coins) coins=tiers.map(t=>t[Math.floor(Math.random()*t.length)].s);
     coins.forEach(c=>bc[c]=(bc[c]||0)+1);
     const kw=kwFor(coins[0],cat);
-    const title=makeTitle(cat,coins,usedTitles,kw);
+    const title=makeTitle(cat,coins,usedTitles,kw,postSk);
     usedTitles.push(title);
+    postSk.push(titleSkeleton(title));
+    if(postSk.length>POST_SKEL_WINDOW) postSk.shift();
     const body=assemble(cat,coins,batchUsed);
     out.push({id:'a'+i+'_'+Date.now().toString(36),cat,coins,title,body,used:false,tok:0,human:!!humanFlags[i]});
   }
@@ -1299,10 +1372,12 @@ function checkArticle(a,prev){
   const __dLim=__pT?PROVEN_DUP_SIM:TITLE_DUP_SIM;
   const tsim=S.titles.slice(-TITLE_SIM_WINDOW).some(t=>sim(t,a.title)>=__rLim)
     ||S.titles.some(t=>sim(t,a.title)>=__dLim);
+  /* v4.12 发布序列骨架压力：仅用于卡片软提示，不进 all、不挡入库，避免模型稿因句式反复失败 */
+  const psk=postSkelPressure(a.title,undefined,prev&&prev.title?prev.title:'');
   return {
     chars:c,charOK:c>=MIN_CHARS&&c<=MAX_CHARS,dollar:ds.length,dollarOK:ds.length===3,
     ban,banOK:ban.length===0,soft,die,dieOK:die<=1,
-    foot,footOK:foot>=3,qOK:q,over,overOK:over.length===0,ov,ovOK:ov<=2,tsim,
+    foot,footOK:foot>=3,qOK:q,over,overOK:over.length===0,ov,ovOK:ov<=2,tsim,psk,
     all:[c>=MIN_CHARS&&c<=MAX_CHARS,ds.length===3,ban.length===0,die<=1,foot>=3,q,over.length===0,ov<=2,!tsim].every(Boolean)
   };
 }
@@ -1375,7 +1450,9 @@ function artCard(a,i,prev){
    +'<div style="margin:2px 0 6px">'+mk+'</div>'
    +'<textarea data-f="body" rows="'+Math.max(12,Math.ceil(c.chars/26)+4)+'">'+esc(a.body)+'</textarea>'
    +'<div class="flags">'+F(c.charOK,'字数 '+c.chars)+F(c.dollarOK,'$ '+c.dollar)+F(c.banOK,'雷区'+(c.ban.length?' '+c.ban.join('、'):''))
-   +F(c.dieOK,'跌 '+c.die)+F(c.footOK,'注脚 '+c.foot)+F(c.qOK,'问句')+F(c.overOK,'窗口'+(c.over.length?' '+c.over.join('、'):''))+'</div>'
+   +F(c.dieOK,'跌 '+c.die)+F(c.footOK,'注脚 '+c.foot)+F(c.qOK,'问句')+F(c.overOK,'窗口'+(c.over.length?' '+c.over.join('、'):''))
+   +(c.psk&&c.psk.level!=='ok'?'<span class="flag mut" title="按真实发布台账的句式骨架统计，仅提示不拦截，可点模型重写或手动换标题">'+(c.psk.lastSame?'与上一篇同框架·建议换一换':('近'+POST_SKEL_WINDOW+'篇同框架 '+c.psk.count+' 次'))+'</span>':'')
+   +'</div>'
    +'<div class="acts"><button data-a="cp">复制这篇</button><button data-a="rw" class="p">模型重写</button><button data-a="dl">删</button></div>'
    +'</div>';
 }
@@ -1803,9 +1880,16 @@ function pageSet(){
       const dup=cl.filter(x=>x.n>=3);
       const top=cl.slice(0,6);
       const dupN=cl.filter(x=>x.n>=2).reduce((a,x)=>a+x.n-1,0);
+      const pub=postSkelTop(POST_SKEL_WINDOW);
+      const pubHtml=pub.length
+        ? '<div class="hr"></div><div class="xs" style="margin:8px 0 4px">实际发布 · 近 '+POST_SKEL_WINDOW+' 篇重复框架（下一批自动降权）</div>'
+          + pub.slice(0,6).map(x=>'<div class="tl"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:62%">'+esc(x.t.slice(0,22))+'</span><span class="v '+(x.n>=3?'warn':'mut')+'">'+x.n+' 次</span></div>').join('')
+          + '<div class="tip">按真实发布台账统计，和上面的候选标题库不是一回事；相邻同框架会在写稿卡片软提示，不阻断复制入库。</div>'
+        : '<div class="tip" style="margin-top:8px">最近 '+POST_SKEL_WINDOW+' 篇发布没有重复句式骨架。</div>';
       return '<div class="note" style="margin-bottom:8px">标题：按句式骨架聚类，同骨架算一个模子。当前有 <b>'+dupN+'</b> 条属于重复骨架，重灾区 '+dup.length+' 个。</div>'
         + top.map(x=>'<div class="tl"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:62%">'+esc(x.k.slice(0,18)||x.t.slice(0,18))+'</span><span class="v '+(x.n>=5?'warn':'mut')+'">'+x.n+' 次</span></div>').join('')
-        + '<div class="tip">模板池 '+TITLE_PAT.length+' 个，每个最多用 '+PAT_CAP+' 次；同一骨架全库只允许用 1 次。老标题里的重复骨架建议在复盘页删掉，或导一批新标题稀释。</div>';
+        + '<div class="tip">模板池 '+TITLE_PAT.length+' 个，每个最多用 '+PAT_CAP+' 次；同一骨架在候选池近 '+SKEL_WINDOW+' 条只放 1 次。老标题里的重复骨架建议在复盘页删掉，或导一批新标题稀释。</div>'
+        + pubHtml;
     })()}
     ${(function(){
       const st=bodyReuseStats(20);
@@ -3150,7 +3234,7 @@ async function refineOne(it,btn){
       const oldTitle=it.title;
       const used=S.titles.concat(items.filter(x=>x!==it).map(x=>x.title));
       used.push(oldTitle);
-      it.title=makeTitle(it.cat,it.coins,used);
+      it.title=makeTitle(it.cat,it.coins,used,undefined,recentPostSkels());
       it.mk='model';it.status='done';save();render();toast('已重写并换新标题')
     }
     else toast('返回太短，保留原稿');
