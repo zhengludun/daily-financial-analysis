@@ -131,16 +131,38 @@ function riskCoreIn(w){
   return '';
 }
 function riskCoreHit(w){ return !!riskCoreIn(w); }
-/* 词条最长的字数上限：超过这条线的多半是模型抓的句子片段，不是词 */
-const RISK_WORD_MAX=5;
+/* 词条最长的字数上限：超过这条线的多半是模型抓的句子片段，不是词。
+   4 字封顶：成语式短语（代理的钱包、作恶会被罚）一律不算风险词。 */
+const RISK_WORD_MAX=4;
+/* 学习禁区：这些是机制叙述的必需词，被橙色条扫到也只记低分、永不进词库。
+   起因是一篇失败稿被整段切片学成硬禁，把「授权/赎回/抵押/清算线」全锁死，
+   模型一写机制就撞枪口，最后全部退回本地组装。 */
+const RISK_LEARN_BLOCK=['给权限','代理的钱包','独立持钱包','执行任务','资源分配','吸收波动',
+ '七天冷却','缓冲池','累进率','折价卖','分奖励','作恶会被罚','援助基金','限额',
+ '赎回','抵押','借贷','清算线','释放','授权'];
+/* 片段判定：带虚词或超过 4 字的，基本是整句被切下来的，不是词 */
+function riskJunk(w){
+  const s=String(w==null?'':w);
+  if(!s) return true;
+  if(BANNED.includes(s)) return false;
+  if(RISK_LEARN_BLOCK.includes(s)) return true;
+  if(s.length>RISK_WORD_MAX) return true;
+  if(/[的了着过被就都也还和与或把]/.test(s)) return true;
+  return false;
+}
 /* 清洗模型给出的风险词：去标点空格、丢句子片段、命中高危语素就只收语素本身。
    收语素而不是整句，词库才通用——「折价卖」收成「折价」，下次「折价出」一样能拦。 */
 function normRiskWords(list){
   const out=[];
   (list||[]).forEach(raw=>{
     const w=String(raw==null?'':raw).replace(/[\s"'“”‘’「」『』《》()（）\[\],，。、;；:：!！?？·—]/g,'');
-    if(w.length<2||w.length>RISK_WORD_MAX) return;
-    out.push(riskCoreIn(w)||w);
+    if(w.length<2) return;
+    /* 先抽出高危语素，再按语素判片段：「清算线」该收成「清算」，
+       否则整条短语被判禁区，把真正要拦的语素也一起丢了。 */
+    const core=riskCoreIn(w);
+    const target=core||w;
+    if(riskJunk(target)) return;
+    out.push(target);
   });
   return Array.from(new Set(out));
 }
@@ -190,6 +212,8 @@ function offsetFromHigh(words){ (words||[]).forEach(w=>{ if(S.risk[w]) bumpRisk(
 function isLowTraffic(v,avg){ return avg>0&&Number(v)<avg*LOW_RATIO; }
 function hardBanned(){ return Object.keys(S.risk).filter(w=>S.risk[w].lv===2); }
 function softBanned(){ return Object.keys(S.risk).filter(w=>S.risk[w].lv===1); }
+/* 迁移计数：load 时跑，测试和关于页都要能看到动了几条。必须声明在 load() 之前，否则 TDZ */
+const MIG={corpus:0,risk:0,white:0,whiteCap:0};
 let S=load();
 let OCRW=null;
 
@@ -214,7 +238,46 @@ function load(){
   ['conn','judge','ques'].forEach(k=>{ if(!Array.isArray(s.bodyRecent[k])) s.bodyRecent[k]=[]; });
   /* 静态硬禁词同步进风险表，保证老的 BANNED 仍是硬禁级 */
   BANNED.forEach(w=>{ if(!s.risk[w]) s.risk[w]={s:RISK_HARD,fail:0,low:0,lv:2}; });
+  /* 迁移：内置白名单并进已存的白名单。老备份里 riskWhite 只有 38 个词，
+     后来补的安全词永远不生效，于是被橙色条扫到就直接硬禁。 */
+  RISK_WHITE.forEach(w=>{ if(!s.riskWhite.includes(w)){ s.riskWhite.push(w); MIG.white++; } });
+  s.riskWhite.forEach(w=>{ const e=s.risk[w]; if(e&&e.lv>1){ e.lv=1; MIG.whiteCap++; } });
+  /* 迁移：成稿库老字段名统一，否则 title/coins 那种异类条目在列表里显示空白 */
+  MIG.corpus=migrateCorpus(s.corpus);
+  /* 清洗：被切片学歪的风险词（含学习禁区短语）一次性删掉，避免越养越窄无处下笔 */
+  MIG.risk=sanitizeRisk(s);
   return s;
+}
+/* 成稿库字段名归一：老版本过审修复版写的是 title/coins/ts/mk，跟新结构 t/c/d/src 不兼容 */
+function migrateCorpus(list){
+  let n=0;
+  (list||[]).forEach(c=>{
+    if(!c||typeof c!=='object') return;
+    if(!c.t&&c.title){ c.t=c.title; n++; }
+    if(!c.c&&Array.isArray(c.coins)){ c.c=c.coins; n++; }
+    if(!c.d&&c.ts){ const d=new Date(c.ts); if(!isNaN(d)) c.d=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); n++; }
+    if(!c.src&&c.mk){ c.src=c.mk; n++; }
+    if(c.cat==null) c.cat='B';
+    if(c.v==null) c.v=0;
+  });
+  return n;
+}
+/* 风险词库清洗：片段式词条删掉；能抽出高危语素的先归并成语素，保住覆盖。
+   比如「清算线」删掉就丢了「清算」这层保护，改成归并到「清算」。 */
+function sanitizeRisk(st){
+  const s=st||S; let n=0;
+  Object.keys(s.risk||{}).forEach(w=>{
+    if(!riskJunk(w)) return;
+    const core=riskCoreIn(w);
+    const keep=(core&&!riskJunk(core))?core:'';
+    const e=s.risk[w]||{};
+    delete s.risk[w]; n++;
+    if(!keep) return;
+    const cur=s.risk[keep];
+    if(!cur){ s.risk[keep]={s:Number(e.s)||0,fail:e.fail||0,low:e.low||0,lv:riskLevelOf(Number(e.s)||0)}; }
+    else{ cur.s=Math.max(cur.s,Number(e.s)||0); cur.fail=Math.max(cur.fail||0,e.fail||0); cur.lv=riskLevelOf(cur.s); }
+  });
+  return n;
 }
 function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){toast('存储满了')}}
 function $$(sel,root){return Array.prototype.slice.call((root||document).querySelectorAll(sel));}
@@ -248,11 +311,28 @@ function sim(a,b){const A=bigrams(a),B=bigrams(b);if(!A.size||!B.size)return 0;l
 function corpusAdd(it,silent){
   S.corpus=S.corpus||[];
   const t=(it.title||'').trim(); if(!t) return null;
+  const body=String(it.body||'');
+  /* 入库闸门：字数、$ 标签、结尾问句三项硬指标不过就不进成稿库。
+     残缺稿一旦入库，下一篇写稿会拿它当范文模仿，越写越短、越写越干。 */
+  if(!it.force){
+    const chk=checkArticle({title:t,body:body,coins:it.coins||[]});
+    if(!chk.charOK||!chk.dollarOK||!chk.qOK){
+      if(!silent) toast('不入库：'+chk.chars+' 字 · '+chk.dollar+' 个 $'+(chk.qOK?'':' · 没结尾问句'));
+      return null;
+    }
+  }
   /* 入库顺带把这篇的句式记进退避清单，下一篇写稿会自动避开 */
-  try{ learnBodyPatterns(it.body); }catch(e){}
+  try{ learnBodyPatterns(body); }catch(e){}
   let e=S.corpus.find(x=>sim(x.t,t)>=0.8);
-  if(e){ e.t=t; e.body=it.body; e.c=it.coins||e.c; e.d=today(); if(!silent) save(); return e; }
-  e={id:'c'+Date.now().toString(36)+Math.floor(Math.random()*1e4).toString(36),t,body:it.body,c:it.coins||[],cat:it.cat||'B',d:today(),v:0,src:'workbench',human:it.human?1:0};
+  if(e){
+    e.t=t; e.body=body; e.c=it.coins||e.c; e.d=today();
+    if(it.fix) e.fix=it.fix;
+    if(it.src) e.src=it.src;
+    if(!silent) save();
+    return e;
+  }
+  e={id:'c'+Date.now().toString(36)+Math.floor(Math.random()*1e4).toString(36),t,body:body,c:it.coins||[],cat:it.cat||'B',d:today(),v:0,src:it.src||'workbench',human:it.human?1:0};
+  if(it.fix) e.fix=it.fix;
   S.corpus.push(e);
   if(S.corpus.length>600) S.corpus=S.corpus.slice(-600);
   if(!S.titles.some(x=>sim(x,t)>=0.25)) S.titles.push(t);
@@ -1447,7 +1527,7 @@ function pageReview(){
     <div class="note" style="margin-top:8px">用「日均浏览」而不是总量：老帖挂得久，总量天然偏高。小样本向大盘回拉，乘子夹在 0.65–2.0，只做倾斜不做垄断。标题侧只倾斜短句和含「你」，幅度 ±25% 内。</div>
   </div>`;
   return `<div class="card">
-    <div class="h"><div class="t"><span class="dot"></span>台账 · ${tot} 篇</div><label class="mini" for="rvFile">上传截图</label></div>
+    <div class="h"><div class="t"><span class="dot"></span>台账 · ${tot} 篇</div><button class="mini" id="cleanZero">清 0 浏览</button><label class="mini" for="rvFile">上传截图</label></div>
     <input type="file" id="rvFile" accept="image/*" hidden>
     <div class="grid3"><div class="kv"><div class="k">均值</div><div class="v">${avg}</div></div><div class="kv"><div class="k">中位</div><div class="v">${med}</div></div><div class="kv"><div class="k">最高</div><div class="v">${mx}</div></div></div>
     <div class="tl" style="margin-top:8px"><span>A 类平均流量</span><span class="v ok">${avgV('A')}</span></div>
@@ -1537,6 +1617,15 @@ function exportCsv(){
 function pageReview_bind(){
   const v=document.getElementById('view');
   const f=document.getElementById('rvFile'); if(f)f.onchange=e=>{const file=e.target.files[0];if(file)openImport(file)};
+  /* 0 浏览的样本是识别失败留下的空值，留着会把该币的日均流量和乘子往下拽 */
+  const cz=document.getElementById('cleanZero'); if(cz)cz.onclick=()=>{
+    const zero=S.posts.filter(p=>!(p.v>0));
+    if(!zero.length) return toast('台账里没有 0 浏览的条目');
+    if(!confirm('删掉 '+zero.length+' 条 0 浏览样本？成稿库和标题库不动。'))return;
+    const gone=new Set(zero);
+    S.posts=S.posts.filter(p=>!gone.has(p));
+    save(); render(); toast('已清掉 '+zero.length+' 条 0 浏览样本');
+  };
   const add=document.getElementById('raAdd'); if(add)add.onclick=()=>{
     const t=document.getElementById('raT').value.trim(); if(!t)return toast('先填标题');
     const vw=parseInt(document.getElementById('raV').value)||0;
@@ -1630,7 +1719,9 @@ function SELFTEST_run(){
     ok('能抓 $ 数量错', checkArticle({body:items[0].body.replace(/\$[A-Za-z0-9]+/,'X'),title:items[0].title,coins:items[0].coins}).dollar===2);
 
     const before=(S.corpus||[]).length;
-    corpusAdd({title:'自检临时标题'+Date.now(),body:'x',coins:['BTC'],cat:'A'},true);
+    const _bad=corpusAdd({title:'自检残稿'+Date.now(),body:'x',coins:['BTC'],cat:'A'},true);
+    ok('残稿被入库闸门拦住', _bad===null&&(S.corpus||[]).length===before);
+    corpusAdd({title:'自检临时标题'+Date.now(),body:items[0].body,coins:items[0].coins,cat:items[0].cat||'A',force:true},true);
     ok('成稿库能入库', (S.corpus||[]).length===before+1);
     ok('每日目标分母', S.settings.perDay>0, S.settings.perDay);
     ok('开一批篇数独立', typeof S.settings.startN==='number', S.settings.startN);
@@ -1755,6 +1846,14 @@ function checkBackup(o){
 function applyBackup(o){
   checkBackup(o);
   S=Object.assign(loadDefaults(),o);
+  /* 导入老备份时同样过一遍迁移和清洗，否则刚修好的风险词库会被旧备份带回污染状态 */
+  S.titles=S.titles||[]; S.posts=S.posts||[]; S.corpus=S.corpus||[];
+  S.risk=S.risk||{};
+  S.riskWhite=Array.isArray(S.riskWhite)?S.riskWhite:RISK_WHITE.slice();
+  RISK_WHITE.forEach(w=>{ if(!S.riskWhite.includes(w)) S.riskWhite.push(w); });
+  S.riskWhite.forEach(w=>{ const e=S.risk[w]; if(e&&e.lv>1) e.lv=1; });
+  migrateCorpus(S.corpus);
+  sanitizeRisk(S);
   save();
 }
 function pageSet_bind(){
@@ -2663,10 +2762,12 @@ async function modelRewriteFail(got,ov){
 }
 /* 改写收尾：进成稿库、标记过审修复版，不写台账，并在浮层给出可复制文本 */
 function finishFailRewrite(title,body,how){
-  if(!body||chars(body)<300) return toast('返回太短，保留原稿');
-  body=hardFit(body);
-  const rec={id:'c'+Date.now().toString(36),title:title,body:body,coins:coinsOf({body}),mk:'model',fix:'过审修复·'+how,ts:Date.now()};
-  S.corpus.unshift(rec); save(); render();
+  body=hardFit(body||'');
+  if(chars(body)<MIN_CHARS) return toast('返回不到 '+MIN_CHARS+' 字，保留原稿');
+  /* 走统一入库口，字段名和别的成稿一致，也过同一道闸门 */
+  const rec=corpusAdd({title:title,body:body,coins:coinsOf({body}),fix:'过审修复·'+how,src:'model'},true);
+  if(!rec){ return toast('修复版不合格，没入库'); }
+  save(); render();
   const ov=document.getElementById('ov');
   const out=ov&&ov.querySelector('#fdOut');
   if(out){ out.innerHTML='<div class="note" style="margin-bottom:6px">已放进成稿库（过审修复版，不进台账），可直接复制重发：</div><textarea style="width:100%;min-height:180px">'+esc(body)+'</textarea>'; }

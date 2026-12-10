@@ -35,8 +35,8 @@ describe('降AI A/B 分流', () => {
   });
 
   it('成稿入库时 human 标志被记录', () => {
-    A.corpusAdd({ title: 'AB测试标题甲' + Date.now(), body: 'x', coins: ['BTC'], cat: 'A', human: true }, true);
-    A.corpusAdd({ title: 'AB测试标题乙' + Date.now(), body: 'x', coins: ['ETH'], cat: 'B', human: false }, true);
+    A.corpusAdd({ title: 'AB测试标题甲' + Date.now(), body: 'x', coins: ['BTC'], cat: 'A', human: true, force: true }, true);
+    A.corpusAdd({ title: 'AB测试标题乙' + Date.now(), body: 'x', coins: ['ETH'], cat: 'B', human: false, force: true }, true);
     const hit = A.S.corpus.find(c => c.t.includes('AB测试标题甲'));
     const plain = A.S.corpus.find(c => c.t.includes('AB测试标题乙'));
     assert.equal(hit.human, 1);

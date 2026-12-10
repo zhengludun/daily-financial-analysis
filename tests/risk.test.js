@@ -34,9 +34,9 @@ describe('风险词权重模型', () => {
       assert.equal(A.S.risk[w].lv, 2, w + ' 应硬禁');
       assert.equal(A.S.risk[w].fail, 1);
     });
+    // v4.11.2 起「限额/执行任务」属学习禁区，压根不进词库
     ['限额', '执行任务'].forEach(w => {
-      assert.equal(A.S.risk[w].lv, 1, w + ' 首次只到建议替换');
-      assert.equal(A.S.risk[w].fail, 1);
+      assert.equal(A.S.risk[w], undefined, w + ' 不该进词库');
     });
   });
 

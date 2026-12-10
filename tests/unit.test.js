@@ -125,7 +125,7 @@ describe('成稿库 corpusAdd', () => {
   it('新文章入库，标题同时进标题库', () => {
     const ctx = loadApp();
     const before = ctx.__app.S.corpus.length;
-    const e = ctx.corpusAdd({ title: '一个全新的测试标题XYZ', body: '正文', coins: ['BTC', 'ETH', 'SOL'], cat: 'A' });
+    const e = ctx.corpusAdd({ title: '一个全新的测试标题XYZ', body: '正文', coins: ['BTC', 'ETH', 'SOL'], cat: 'A', force: true });
     assert.ok(e);
     assert.equal(ctx.__app.S.corpus.length, before + 1);
     assert.ok(ctx.__app.S.titles.includes('一个全新的测试标题XYZ'));
@@ -133,16 +133,16 @@ describe('成稿库 corpusAdd', () => {
 
   it('高度相似的标题不重复入库', () => {
     const ctx = loadApp();
-    ctx.corpusAdd({ title: '大饼回到整数关口ABC', body: 'v1', coins: ['BTC'], cat: 'B' }, true);
+    ctx.corpusAdd({ title: '大饼回到整数关口ABC', body: 'v1', coins: ['BTC'], cat: 'B', force: true }, true);
     const before = ctx.__app.S.corpus.length;
-    const e = ctx.corpusAdd({ title: '大饼回到整数关口ABC', body: 'v2', coins: ['BTC'], cat: 'B' }, true);
+    const e = ctx.corpusAdd({ title: '大饼回到整数关口ABC', body: 'v2', coins: ['BTC'], cat: 'B', force: true }, true);
     assert.equal(ctx.__app.S.corpus.length, before);
     assert.equal(e.body, 'v2'); // 命中已有条目并更新
   });
 
   it('空标题返回 null', () => {
     const ctx = loadApp();
-    assert.equal(ctx.corpusAdd({ title: '  ', body: 'x' }), null);
+    assert.equal(ctx.corpusAdd({ title: '  ', body: 'x', force: true }), null);
   });
 });
 
@@ -319,7 +319,7 @@ describe('截图导入与流量权重', () => {
     for (let i = 0; i < 5; i++) S.posts.push({ t: 'ZEC测试' + i, v: 180000, h: 10, cat: 'B', c: ['ZEC'], d: '2026-11-20', b: '截图导入' });
     const count = (c, app) => {
       let n = 0;
-      for (let k = 0; k < 30; k++) app.planBatch(5).forEach(it => { if (it.coins.includes(c)) n++; });
+      for (let k = 0; k < 80; k++) app.planBatch(5).forEach(it => { if (it.coins.includes(c)) n++; });
       return n;
     };
     const hot = count('ZEC', ctx);

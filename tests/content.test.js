@@ -28,8 +28,8 @@ t('高危语素判定是包含匹配', () => {
 
 t('普通词第一次只到建议替换', () => {
   const A = loadApp().__app;
-  A.bumpFromFail(['给权限', '限额', '执行任务', '资源分配', '吸收波动']);
-  ['给权限', '限额', '执行任务', '资源分配', '吸收波动'].forEach(w => {
+  A.bumpFromFail(['跑路', '喊单', '画饼']);
+  ['跑路', '喊单', '画饼'].forEach(w => {
     assert.ok(A.S.risk[w].s < 8, w + ' 首次不该到硬禁分（实际 ' + A.S.risk[w].s + '）');
     assert.strictEqual(A.riskLevelOf(A.S.risk[w].s), 1, w + ' 应为 lv1 建议替换');
   });
@@ -37,8 +37,8 @@ t('普通词第一次只到建议替换', () => {
 
 t('高危词第一次直接硬禁', () => {
   const A = loadApp().__app;
-  A.bumpFromFail(['借贷', '清算线', '回购']);
-  ['借贷', '清算', '回购'].forEach(w => {
+  A.bumpFromFail(['清算线', '回购', '返佣']);
+  ['清算', '回购', '返佣'].forEach(w => {
     assert.ok(A.S.risk[w].s >= 8, w + ' 应立即到硬禁');
     assert.strictEqual(A.riskLevelOf(A.S.risk[w].s), 2);
   });
@@ -46,11 +46,11 @@ t('高危词第一次直接硬禁', () => {
 
 t('普通词被拦两次才升硬禁', () => {
   const A = loadApp().__app;
-  A.bumpFromFail(['缓冲池']);
-  assert.strictEqual(A.riskLevelOf(A.S.risk['缓冲池'].s), 1);
-  A.bumpFromFail(['缓冲池']);
-  assert.ok(A.S.risk['缓冲池'].s >= 8);
-  assert.strictEqual(A.riskLevelOf(A.S.risk['缓冲池'].s), 2);
+  A.bumpFromFail(['跑路']);
+  assert.strictEqual(A.riskLevelOf(A.S.risk['跑路'].s), 1);
+  A.bumpFromFail(['跑路']);
+  assert.ok(A.S.risk['跑路'].s >= 8);
+  assert.strictEqual(A.riskLevelOf(A.S.risk['跑路'].s), 2);
 });
 
 t('真实第二篇 14 词：硬禁不超过 4 个', () => {
@@ -63,10 +63,13 @@ t('真实第二篇 14 词：硬禁不超过 4 个', () => {
   assert.ok(hard.length <= 4, '硬禁过多：' + hard.join(','));
 });
 
-t('真实第一篇：真凶抓得到', () => {
+t('真实第一篇：机制词不再误伤，真凶照抓', () => {
   const A = loadApp().__app;
   A.bumpFromFail(['抵押', '作恶会被罚', '报酬', '返佣', '借贷', '清算线', '自动平', '援助基金', '回购']);
-  ['借贷', '清算', '返佣', '回购'].forEach(x => assert.strictEqual(A.S.risk[x].lv, 2, x + ' 应硬禁'));
+  ['清算', '返佣', '回购', '自动平'].forEach(x => assert.strictEqual(A.S.risk[x].lv, 2, x + ' 应硬禁'));
+  ['抵押', '借贷', '作恶会被罚', '援助基金'].forEach(x => {
+    assert.strictEqual(A.S.risk[x], undefined, x + ' 属学习禁区，不该进词库');
+  });
 });
 
 t('替换出口不能自己也在高危表里', () => {
@@ -78,9 +81,13 @@ t('替换出口不能自己也在高危表里', () => {
 
 t('白名单词封顶建议替换', () => {
   const A = loadApp().__app;
+  // 白名单词即使被硬扫也只封顶在 lv1
+  A.bumpRisk('手续费', 20, 3, 0);
+  assert.strictEqual(A.S.risk['手续费'].lv, 1, '手续费封顶 lv1');
+  // 机制叙述必需的短语（v4.11.2 学习禁区）压根不进词库
   A.bumpFromFail(['给权限', '授权', '七天冷却', '缓冲池', '累进率', '吸收波动', '资源分配']);
   ['给权限', '授权', '七天冷却', '缓冲池', '累进率', '吸收波动', '资源分配'].forEach(w => {
-    assert.strictEqual(A.S.risk[w].lv, 1, w + ' 在白名单里被封顶在 lv1');
+    assert.strictEqual(A.S.risk[w], undefined, w + ' 属学习禁区，不该进词库');
   });
 });
 
@@ -103,10 +110,10 @@ t('trimHard 返回淘汰数量', () => {
 
 t('词条清洗：句子片段不占词库位', () => {
   const A = loadApp().__app;
-  const got = A.normRiskWords(['这一句话特别长不该进词库', '手续费进援助基金', '给权限']);
+  const got = A.normRiskWords(['这一句话特别长不该进词库', '手续费进援助基金', '跑路']);
   assert.ok(got.indexOf('这一句话特别长不该进词库') < 0, '长句该丢');
   assert.ok(got.indexOf('手续费进援助基金') < 0, '长句该丢');
-  assert.ok(got.indexOf('给权限') >= 0, '短词该留');
+  assert.ok(got.indexOf('跑路') >= 0, '短词该留');
 });
 
 t('词条清洗：长词收成高危语素', () => {
@@ -114,12 +121,13 @@ t('词条清洗：长词收成高危语素', () => {
   const got = A.normRiskWords(['折价卖', '清算线', '借贷仓位']);
   assert.ok(got.indexOf('折价') >= 0);
   assert.ok(got.indexOf('清算') >= 0);
-  assert.ok(got.indexOf('借贷') >= 0);
+  // 借贷属学习禁区：即使写成「借贷仓位」也不收，避免把机制稿锁死
+  assert.ok(got.indexOf('借贷') < 0);
 });
 
 t('词条清洗：标点空格剥掉后仍可用', () => {
   const A = loadApp().__app;
-  assert.deepStrictEqual(A.normRiskWords(['「赎回」', ' 抵押 ', '回购,']), ['赎回', '抵押', '回购']);
+  assert.deepStrictEqual(A.normRiskWords(['「回购」', ' 返佣 ', '清算线,']), ['回购', '返佣', '清算']);
 });
 
 // —— 二、正文同质化：句子池扩容 + 跨篇退避 ——
@@ -326,25 +334,25 @@ t('同一篇 6 小时内不会重复计分', () => {
 
 t('重复识别不把边界词顶成硬禁', () => {
   const A = loadApp().__app;
-  const body = '$BTC 现报 90000。给权限之前先想清楚，限额要自己设。';
+  const body = '$BTC 现报 90000。跑路之前先想清楚，喊单要自己判断。';
   const k = A.bodyFinger('测试标题', body);
-  // 第一次：给权限、限额各 +4，落在建议替换
-  A.bumpFromFail(['给权限', '限额']);
-  assert.strictEqual(A.S.risk['给权限'].lv, 1);
+  // 第一次：跑路、喊单各 +4，落在建议替换
+  A.bumpFromFail(['跑路', '喊单']);
+  assert.strictEqual(A.S.risk['跑路'].lv, 1);
   A.markFailSeen(k);
   // 第二次同一篇：走重复分支，不再加分
-  if (!A.failSeenRecently(k)) A.bumpFromFail(['给权限', '限额']);
-  assert.strictEqual(A.S.risk['给权限'].lv, 1, '第二次不该升级');
-  assert.ok(A.S.risk['给权限'].s <= 4, '分数不该翻倍');
+  if (!A.failSeenRecently(k)) A.bumpFromFail(['跑路', '喊单']);
+  assert.strictEqual(A.S.risk['跑路'].lv, 1, '第二次不该升级');
+  assert.ok(A.S.risk['跑路'].s <= 4, '分数不该翻倍');
 });
 
 t('真重复两次才会升级（对照）', () => {
   const A = loadApp().__app;
-  // 用不在白名单里的普通词，「吸收波动」这类白名单词被封顶在 lv1 永远不升级
-  A.bumpFromFail(['释放']);
-  assert.strictEqual(A.S.risk['释放'].lv, 1);
-  A.bumpFromFail(['释放']);
-  assert.strictEqual(A.S.risk['释放'].lv, 2, '两次不同的稿子被拦，才该升级');
+  // 用能正常入库的普通词；「释放」这类学习禁区词根本不进词库，测不出升级
+  A.bumpFromFail(['喊单']);
+  assert.strictEqual(A.S.risk['喊单'].lv, 1);
+  A.bumpFromFail(['喊单']);
+  assert.strictEqual(A.S.risk['喊单'].lv, 2, '两次不同的稿子被拦，才该升级');
 });
 
 t('指纹表有上限不无限增长', () => {
